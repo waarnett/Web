@@ -314,6 +314,8 @@
           </div>
           <div class="flex items-center gap-3">
             <!-- Pauses / resumes score and standings updates (handler set up next to refreshScoresAndStandings) -->
+            <!-- While paused: when the shown scores and standings were last updated -->
+            <span id="weekly-games-asof" class="hidden text-[11px] text-amber-300 font-semibold"></span>
             <button id="weekly-games-pause" type="button" aria-pressed="false" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-700 text-[11px] font-semibold hover:bg-slate-600 transition"></button>
             <!-- Link to 506 Sports' CBS/FOX regional coverage maps for the current week (href set in renderThisWeeksGames) -->
             <a id="weekly-games-tvmaps" href="https://506sports.com/nfl.php" target="_blank" rel="noopener noreferrer" class="text-[11px] font-semibold text-sky-300 hover:text-sky-100 underline underline-offset-2">TV Coverage Maps ↗</a>
@@ -1091,6 +1093,53 @@
     let currentLiveRefreshMs = null;
     const scheduledKickoffTimers = new Set();
 
+    // ---------- last data from ESPN, saved for paused updates ----------
+    // After each successful update the page saves the standings, this week's games and the team schedules it
+    // got from ESPN in this browser. A page opened while updates are paused shows that saved copy.
+    const SAVED_DATA_KEY = "nfl_map_saved_data";
+    const espnScheduleIds = new Set();  // team schedules that came from ESPN (not the built-in fallback)
+    let savedDataTime = null;           // when the data on screen was last updated from ESPN
+
+    function saveLatestData() {
+      savedDataTime = Date.now();
+      try {
+        const schedules = {};
+        espnScheduleIds.forEach(id => { if (teamSchedulesCache[id]) schedules[id] = teamSchedulesCache[id]; });
+        localStorage.setItem(SAVED_DATA_KEY, JSON.stringify({
+          savedAt: savedDataTime,
+          teams: NFL_TEAMS.map(t => ({ id: t.id, wins: t.wins, losses: t.losses, ties: t.ties, pf: t.pf, pa: t.pa,
+            divRec: t.divRec, confRec: t.confRec, clincher: t.clincher })),
+          currentWeekNumber,
+          currentWeekGames,
+          liveGamesByTeam,
+          schedules
+        }));
+      } catch (e) {}
+    }
+
+    // Put the saved copy back in place of the built-in data; returns false when nothing was saved
+    function restoreSavedData() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(SAVED_DATA_KEY) || "null");
+        if (!saved) return false;
+        (saved.teams || []).forEach(st => {
+          const t = NFL_TEAMS.find(x => x.id === st.id);
+          if (t) Object.assign(t, st);
+        });
+        if (saved.currentWeekNumber) currentWeekNumber = saved.currentWeekNumber;
+        if (Array.isArray(saved.currentWeekGames)) currentWeekGames = saved.currentWeekGames;
+        Object.assign(liveGamesByTeam, saved.liveGamesByTeam || {});
+        Object.entries(saved.schedules || {}).forEach(([id, sched]) => {
+          teamSchedulesCache[id] = sched;
+          espnScheduleIds.add(id);
+        });
+        savedDataTime = saved.savedAt || null;
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
     const EMBEDDED_GAMES = [
       // Week 9 Results
       { week: 9, away: "jax", home: "bal", awayScore: 33, homeScore: 10, status: "FINAL", startISO: "2026-11-06T01:15:00Z" },
@@ -1454,6 +1503,7 @@
 
         renderThisWeeksGames();
         configureAutoRefresh(currentWeekGames);
+        if (parsedWeekGames.length > 0) saveLatestData();
 
         if (currentDisplayedTeamId) {
           const team = NFL_TEAMS.find(t => t.id === currentDisplayedTeamId);
@@ -1516,6 +1566,9 @@
 
     async function fetchTeamSchedule(teamId) {
       if (teamSchedulesCache[teamId]) return teamSchedulesCache[teamId];
+      // Paused and nothing saved for this team: show the built-in schedule without caching it,
+      // so resuming fetches the real one
+      if (updatesPaused) return getFallbackSchedule(teamId);
 
       try {
         const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/${teamId}/schedule`);
@@ -1600,6 +1653,8 @@
         }
 
         teamSchedulesCache[teamId] = fullSchedule;
+        espnScheduleIds.add(teamId);
+        saveLatestData();
         return fullSchedule;
       } catch (err) {
         const fb = getFallbackSchedule(teamId);
@@ -1616,7 +1671,8 @@
 
       const schedule = await fetchTeamSchedule(team.id);
       if (currentDisplayedTeamId !== team.id) return;
-      statusBadge.textContent = "";
+      statusBadge.textContent = !updatesPaused ? ""
+        : espnScheduleIds.has(team.id) ? "(updates paused)" : "(updates paused • built-in schedule)";
 
       schedule.forEach(item => {
         const cell = document.createElement("div");
@@ -1896,6 +1952,11 @@
         ? "Scores and standings are paused. Resume to update them now."
         : "Stop updating scores and standings";
       btn.setAttribute("aria-pressed", String(updatesPaused));
+      const asOf = document.getElementById("weekly-games-asof");
+      asOf.classList.toggle("hidden", !updatesPaused);
+      asOf.textContent = !savedDataTime
+        ? "Built-in data"
+        : "As of " + new Date(savedDataTime).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
       btn.classList.toggle("bg-amber-500", updatesPaused);
       btn.classList.toggle("hover:bg-amber-400", updatesPaused);
       btn.classList.toggle("bg-slate-700", !updatesPaused);
@@ -1907,7 +1968,16 @@
         localStorage.setItem(UPDATES_PAUSED_KEY, String(updatesPaused));
       } catch (e) {}
       renderPauseButton();
-      if (!updatesPaused) refreshScoresAndStandings();
+      if (!updatesPaused) {
+        // Team schedules may be out of date after a pause: drop them so they are fetched again
+        Object.keys(teamSchedulesCache).forEach(id => delete teamSchedulesCache[id]);
+        espnScheduleIds.clear();
+        refreshScoresAndStandings();
+        if (currentDisplayedTeamId) {
+          const team = NFL_TEAMS.find(t => t.id === currentDisplayedTeamId);
+          if (team) renderTeamScheduleInCard(team);
+        }
+      }
     });
     renderPauseButton();
 
@@ -1952,6 +2022,7 @@
             }
           });
         });
+        saveLatestData();
         if (standingsKey() === keyBefore) return;
         renderStandings();
         renderThisWeeksGames();
@@ -2031,8 +2102,8 @@
           return null;
         })(),
         preloadLogosAsBase64(),
-        // Skip the opening update when the viewer left updates paused
-        updatesPaused ? null : refreshScoresAndStandings()
+        // Skip the opening update when the viewer left updates paused, and show the saved copy instead
+        updatesPaused ? (restoreSavedData(), renderPauseButton()) : refreshScoresAndStandings()
       ]);
 
       if (usData && usData.objects && usData.objects.states) {
