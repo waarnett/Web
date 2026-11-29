@@ -313,6 +313,8 @@
             <span id="weekly-games-spinner" class="invisible w-3.5 h-3.5 rounded-full border-2 border-slate-500 border-t-white animate-spin" title="Updating scores" aria-label="Updating scores"></span>
           </div>
           <div class="flex items-center gap-3">
+            <!-- Pauses / resumes score and standings updates (handler set up next to refreshScoresAndStandings) -->
+            <button id="weekly-games-pause" type="button" aria-pressed="false" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-700 text-[11px] font-semibold hover:bg-slate-600 transition"></button>
             <!-- Link to 506 Sports' CBS/FOX regional coverage maps for the current week (href set in renderThisWeeksGames) -->
             <a id="weekly-games-tvmaps" href="https://506sports.com/nfl.php" target="_blank" rel="noopener noreferrer" class="text-[11px] font-semibold text-sky-300 hover:text-sky-100 underline underline-offset-2">TV Coverage Maps ↗</a>
             <span id="weekly-games-tz" class="text-[11px] text-slate-300 font-mono"></span>
@@ -334,8 +336,11 @@
     }
 
     const AUTO_REFRESH_STATE_KEY = "nfl_map_auto_refresh_state";
+    // True while the viewer has paused score and standings updates (toggle in the weekly games header)
+    let updatesPaused = false;
 
     function performAutoRefreshReload() {
+      if (updatesPaused) return;
       try {
         const snapshot = {
           scrollX: window.scrollX || window.pageXOffset || 0,
@@ -1878,6 +1883,26 @@
       ]);
     }
 
+    // Pause stops the 30-second updates and the live-game page reloads; Resume updates right away
+    function renderPauseButton() {
+      const btn = document.getElementById("weekly-games-pause");
+      btn.textContent = updatesPaused ? "▶ Resume updates" : "❚❚ Pause updates";
+      btn.title = updatesPaused
+        ? "Scores and standings are paused. Resume to update them now."
+        : "Stop updating scores and standings";
+      btn.setAttribute("aria-pressed", String(updatesPaused));
+      btn.classList.toggle("bg-amber-500", updatesPaused);
+      btn.classList.toggle("hover:bg-amber-400", updatesPaused);
+      btn.classList.toggle("bg-slate-700", !updatesPaused);
+      btn.classList.toggle("hover:bg-slate-600", !updatesPaused);
+    }
+    document.getElementById("weekly-games-pause").addEventListener("click", () => {
+      updatesPaused = !updatesPaused;
+      renderPauseButton();
+      if (!updatesPaused) refreshScoresAndStandings();
+    });
+    renderPauseButton();
+
     async function syncLiveESPNStandings() {
       try {
         const res = await fetch("https://site.api.espn.com/apis/v2/sports/football/nfl/standings", { cache: "no-store" });
@@ -2007,7 +2032,7 @@
         renderThisWeeksGames();
         await restoreAutoRefreshStateIfPresent();
         hideLoader();
-        setInterval(refreshScoresAndStandings, 30000);
+        setInterval(() => { if (!updatesPaused) refreshScoresAndStandings(); }, 30000);
       } else {
         alert("Unable to load map data from CDNs. Please check your network connection.");
       }
