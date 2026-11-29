@@ -336,8 +336,13 @@
     }
 
     const AUTO_REFRESH_STATE_KEY = "nfl_map_auto_refresh_state";
-    // True while the viewer has paused score and standings updates (toggle in the weekly games header)
+    // True while the viewer has paused score and standings updates (toggle in the weekly games header).
+    // Remembered in this browser, so a paused page stays paused when reloaded or opened again.
+    const UPDATES_PAUSED_KEY = "nfl_map_updates_paused";
     let updatesPaused = false;
+    try {
+      updatesPaused = localStorage.getItem(UPDATES_PAUSED_KEY) === "true";
+    } catch (e) {}
 
     function performAutoRefreshReload() {
       if (updatesPaused) return;
@@ -1898,6 +1903,9 @@
     }
     document.getElementById("weekly-games-pause").addEventListener("click", () => {
       updatesPaused = !updatesPaused;
+      try {
+        localStorage.setItem(UPDATES_PAUSED_KEY, String(updatesPaused));
+      } catch (e) {}
       renderPauseButton();
       if (!updatesPaused) refreshScoresAndStandings();
     });
@@ -2023,7 +2031,8 @@
           return null;
         })(),
         preloadLogosAsBase64(),
-        refreshScoresAndStandings()
+        // Skip the opening update when the viewer left updates paused
+        updatesPaused ? null : refreshScoresAndStandings()
       ]);
 
       if (usData && usData.objects && usData.objects.states) {
