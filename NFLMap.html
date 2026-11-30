@@ -1214,7 +1214,8 @@
       if (hasLiveGames) {
         const desiredIntervalMs = hasCloseLateGame ? (60 * 1000) : (5 * 60 * 1000);
         if (liveBadge) {
-          liveBadge.classList.remove("hidden");
+          // The badge stays hidden while updates are paused, since nothing is refreshing
+          liveBadge.classList.toggle("hidden", updatesPaused);
           liveBadge.textContent = hasCloseLateGame
             ? "CRUNCH TIME • 1M AUTO-REFRESH"
             : "LIVE GAMES ACTIVE";
@@ -1961,6 +1962,8 @@
       btn.classList.toggle("hover:bg-amber-400", updatesPaused);
       btn.classList.toggle("bg-slate-700", !updatesPaused);
       btn.classList.toggle("hover:bg-slate-600", !updatesPaused);
+      // Pausing hides the live games badge; resuming updates the scores, which shows it again if games are live
+      if (updatesPaused) document.getElementById("weekly-live-indicator").classList.add("hidden");
     }
     document.getElementById("weekly-games-pause").addEventListener("click", () => {
       updatesPaused = !updatesPaused;
