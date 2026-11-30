@@ -192,7 +192,9 @@
       </div>
 
       <!-- Active Team Card with Clickable Opponent Schedule Tiles -->
-      <div id="hover-card" class="hidden w-full max-w-6xl bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-md transition-all duration-150">
+      <div id="hover-card" class="hidden relative w-full max-w-6xl bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-md transition-all duration-150">
+        <!-- Close button on the card's top right corner: the only way to dismiss the card (handler set next to closeTeamCard) -->
+        <button type="button" id="card-close-btn" title="Close" aria-label="Close team card" class="absolute -top-2.5 -right-2.5 w-7 h-7 rounded-full bg-white border border-slate-300 shadow text-slate-500 hover:text-slate-900 hover:bg-slate-100 text-sm leading-none flex items-center justify-center transition">✕</button>
         <!-- Top Row: Team Identity & Market Info -->
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-100">
           <div class="flex items-center gap-3.5">
@@ -356,6 +358,7 @@
           division: currentDivision,
           sortByDivision: sortByDivision,
           pinnedTeamId: pinnedTeam ? pinnedTeam.id : null,
+          displayedTeamId: currentDisplayedTeamId,
           viewedWeek: viewedWeekNumber
         };
         sessionStorage.setItem(AUTO_REFRESH_STATE_KEY, JSON.stringify(snapshot));
@@ -389,12 +392,15 @@
         renderStandings();
         if (state.viewedWeek) await showWeek(state.viewedWeek);
 
-        if (state.pinnedTeamId) {
-          const teamObj = NFL_TEAMS.find(t => t.id === state.pinnedTeamId);
+        // The open team card stays open across the reload, whether or not its team is pinned
+        if (state.displayedTeamId) {
+          const teamObj = NFL_TEAMS.find(t => t.id === state.displayedTeamId);
           if (teamObj) {
-            pinnedTeam = teamObj;
-            d3.selectAll(".team-marker").classed("selected", false);
-            d3.select(`#marker-${teamObj.id}`).classed("selected", true);
+            if (state.pinnedTeamId === teamObj.id) {
+              pinnedTeam = teamObj;
+              d3.selectAll(".team-marker").classed("selected", false);
+              d3.select(`#marker-${teamObj.id}`).classed("selected", true);
+            }
             await showHoverCard(teamObj);
           }
         }
@@ -1094,10 +1100,11 @@
     const scheduledKickoffTimers = new Set();
 
     // ---------- last data from ESPN, saved for paused updates ----------
-    // After each successful update the page saves the standings, this week's games and the team schedules it
-    // got from ESPN in this browser. A page opened while updates are paused shows that saved copy.
+    // After each successful update the page saves the standings, this week's games and all the team schedules
+    // from ESPN in this browser. A page opened while updates are paused shows that saved copy.
     const SAVED_DATA_KEY = "nfl_map_saved_data";
     const espnScheduleIds = new Set();  // team schedules that came from ESPN (not the built-in fallback)
+    const scheduleFetchedAt = {};       // when each team schedule was last downloaded from ESPN
     let savedDataTime = null;           // when the data on screen was last updated from ESPN
 
     function saveLatestData() {
@@ -1112,7 +1119,8 @@
           currentWeekNumber,
           currentWeekGames,
           liveGamesByTeam,
-          schedules
+          schedules,
+          scheduleFetchedAt
         }));
       } catch (e) {}
     }
@@ -1129,15 +1137,26 @@
         if (saved.currentWeekNumber) currentWeekNumber = saved.currentWeekNumber;
         if (Array.isArray(saved.currentWeekGames)) currentWeekGames = saved.currentWeekGames;
         Object.assign(liveGamesByTeam, saved.liveGamesByTeam || {});
-        Object.entries(saved.schedules || {}).forEach(([id, sched]) => {
-          teamSchedulesCache[id] = sched;
-          espnScheduleIds.add(id);
-        });
+        restoreSavedSchedules();
         savedDataTime = saved.savedAt || null;
         return true;
       } catch (e) {
         return false;
       }
+    }
+
+    // Put back only the saved team schedules. Also used when not paused, so that reloads (frequent during live
+    // games) keep the schedules instead of downloading all of them again; see downloadAllSchedules.
+    function restoreSavedSchedules() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(SAVED_DATA_KEY) || "null");
+        if (!saved) return;
+        Object.entries(saved.schedules || {}).forEach(([id, sched]) => {
+          teamSchedulesCache[id] = sched;
+          espnScheduleIds.add(id);
+        });
+        Object.assign(scheduleFetchedAt, saved.scheduleFetchedAt || {});
+      } catch (e) {}
     }
 
     const EMBEDDED_GAMES = [
@@ -1565,6 +1584,115 @@
       return weeks;
     }
 
+    // Download one team's schedule from ESPN into the cache; throws when that fails
+    async function downloadTeamSchedule(teamId) {
+      const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/${teamId}/schedule`);
+      if (!res.ok) throw new Error("Schedule fetch failed");
+      const data = await res.json();
+      const events = data.events || [];
+      if (!events.length) throw new Error("No schedule events");
+
+      const byWeek = {};
+      events.forEach(ev => {
+        const wk = ev.week?.number;
+        if (!wk || wk < 1 || wk > 18) return;
+        const comp = ev.competitions?.[0];
+        if (!comp) return;
+
+        const competitors = comp.competitors || [];
+        const myComp = competitors.find(c => c.team?.abbreviation?.toLowerCase() === teamId);
+        const oppComp = competitors.find(c => c.team?.abbreviation?.toLowerCase() !== teamId);
+        if (!myComp || !oppComp) return;
+
+        const isHome = myComp.homeAway === "home";
+        const oppId = oppComp.team?.abbreviation?.toLowerCase();
+        const state = comp.status?.type?.state;
+        const shortDetail = comp.status?.type?.shortDetail || "";
+        const venueCountry = comp.venue?.address?.country;
+
+        const myScore = myComp.score?.displayValue ?? myComp.score ?? 0;
+        const oppScore = oppComp.score?.displayValue ?? oppComp.score ?? 0;
+
+        let status = "UPCOMING";
+        let outcome = null;
+        let scoreStr = "";
+
+        if (state === "post") {
+          status = "FINAL";
+          scoreStr = `${myScore}-${oppScore}`;
+          if (myComp.winner === true) outcome = "W";
+          else if (oppComp.winner === true) outcome = "L";
+          else outcome = "T";
+        } else if (state === "in") {
+          status = "LIVE";
+          scoreStr = `${myScore}-${oppScore}`;
+        }
+
+        const liveOverride = liveGamesByTeam[teamId];
+        if (liveOverride && liveOverride.week === wk) {
+          status = "LIVE";
+          scoreStr = liveOverride.scoreStr;
+        }
+
+        const isUpcoming = status === "UPCOMING";
+        const dateHeader = formatScheduleTileDate(ev.date, isUpcoming);
+        const localTime = formatLocalKickoffTime(ev.date);
+
+        byWeek[wk] = {
+          week: wk,
+          isBye: false,
+          isHome,
+          isIntl: isInternationalGame(wk, teamId, oppId, venueCountry),
+          oppId,
+          oppName: oppComp.team?.shortDisplayName || oppId?.toUpperCase(),
+          oppLogo: oppComp.team?.logos?.[0]?.href,
+          status,
+          outcome,
+          scoreStr,
+          dateHeader,
+          timeStr: localTime || shortDetail,
+          clockStr: status === "LIVE" ? (liveOverride?.clockStr || shortDetail || "LIVE") : ""
+        };
+      });
+
+      const fullSchedule = [];
+      for (let w = 1; w <= 18; w++) {
+        if (byWeek[w]) {
+          fullSchedule.push(byWeek[w]);
+        } else {
+          fullSchedule.push({
+            week: w,
+            isBye: true
+          });
+        }
+      }
+
+      teamSchedulesCache[teamId] = fullSchedule;
+      espnScheduleIds.add(teamId);
+      scheduleFetchedAt[teamId] = Date.now();
+      return fullSchedule;
+    }
+
+    // Download every team's schedule, so any of them can be shown while updates are paused.
+    // Runs after each score update, but a schedule is downloaded again only once it is an hour old
+    // (syncLiveScoreboard keeps the current week's scores up to date in between).
+    const SCHEDULE_MAX_AGE_MS = 60 * 60 * 1000;
+    let schedulesDownloading = false;
+    async function downloadAllSchedules() {
+      if (updatesPaused || schedulesDownloading) return;
+      const due = NFL_TEAMS.filter(t => !(Date.now() - scheduleFetchedAt[t.id] < SCHEDULE_MAX_AGE_MS));
+      if (!due.length) return;
+      schedulesDownloading = true;
+      const results = await Promise.allSettled(due.map(t => downloadTeamSchedule(t.id)));
+      schedulesDownloading = false;
+      // Teams that failed keep the schedule they had and are tried again after the next score update
+      if (!results.some(r => r.status === "fulfilled")) return;
+      saveLatestData();
+      renderPauseButton();  // the "As of" time changes if updates were paused during the download
+      const shown = due.find(t => t.id === currentDisplayedTeamId);
+      if (shown) renderTeamScheduleInCard(shown);
+    }
+
     async function fetchTeamSchedule(teamId) {
       if (teamSchedulesCache[teamId]) return teamSchedulesCache[teamId];
       // Paused and nothing saved for this team: show the built-in schedule without caching it,
@@ -1572,91 +1700,9 @@
       if (updatesPaused) return getFallbackSchedule(teamId);
 
       try {
-        const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/${teamId}/schedule`);
-        if (!res.ok) throw new Error("Schedule fetch failed");
-        const data = await res.json();
-        const events = data.events || [];
-        if (!events.length) throw new Error("No schedule events");
-
-        const byWeek = {};
-        events.forEach(ev => {
-          const wk = ev.week?.number;
-          if (!wk || wk < 1 || wk > 18) return;
-          const comp = ev.competitions?.[0];
-          if (!comp) return;
-
-          const competitors = comp.competitors || [];
-          const myComp = competitors.find(c => c.team?.abbreviation?.toLowerCase() === teamId);
-          const oppComp = competitors.find(c => c.team?.abbreviation?.toLowerCase() !== teamId);
-          if (!myComp || !oppComp) return;
-
-          const isHome = myComp.homeAway === "home";
-          const oppId = oppComp.team?.abbreviation?.toLowerCase();
-          const state = comp.status?.type?.state;
-          const shortDetail = comp.status?.type?.shortDetail || "";
-          const venueCountry = comp.venue?.address?.country;
-
-          const myScore = myComp.score?.displayValue ?? myComp.score ?? 0;
-          const oppScore = oppComp.score?.displayValue ?? oppComp.score ?? 0;
-
-          let status = "UPCOMING";
-          let outcome = null;
-          let scoreStr = "";
-
-          if (state === "post") {
-            status = "FINAL";
-            scoreStr = `${myScore}-${oppScore}`;
-            if (myComp.winner === true) outcome = "W";
-            else if (oppComp.winner === true) outcome = "L";
-            else outcome = "T";
-          } else if (state === "in") {
-            status = "LIVE";
-            scoreStr = `${myScore}-${oppScore}`;
-          }
-
-          const liveOverride = liveGamesByTeam[teamId];
-          if (liveOverride && liveOverride.week === wk) {
-            status = "LIVE";
-            scoreStr = liveOverride.scoreStr;
-          }
-
-          const isUpcoming = status === "UPCOMING";
-          const dateHeader = formatScheduleTileDate(ev.date, isUpcoming);
-          const localTime = formatLocalKickoffTime(ev.date);
-
-          byWeek[wk] = {
-            week: wk,
-            isBye: false,
-            isHome,
-            isIntl: isInternationalGame(wk, teamId, oppId, venueCountry),
-            oppId,
-            oppName: oppComp.team?.shortDisplayName || oppId?.toUpperCase(),
-            oppLogo: oppComp.team?.logos?.[0]?.href,
-            status,
-            outcome,
-            scoreStr,
-            dateHeader,
-            timeStr: localTime || shortDetail,
-            clockStr: status === "LIVE" ? (liveOverride?.clockStr || shortDetail || "LIVE") : ""
-          };
-        });
-
-        const fullSchedule = [];
-        for (let w = 1; w <= 18; w++) {
-          if (byWeek[w]) {
-            fullSchedule.push(byWeek[w]);
-          } else {
-            fullSchedule.push({
-              week: w,
-              isBye: true
-            });
-          }
-        }
-
-        teamSchedulesCache[teamId] = fullSchedule;
-        espnScheduleIds.add(teamId);
+        const schedule = await downloadTeamSchedule(teamId);
         saveLatestData();
-        return fullSchedule;
+        return schedule;
       } catch (err) {
         const fb = getFallbackSchedule(teamId);
         teamSchedulesCache[teamId] = fb;
@@ -1672,6 +1718,8 @@
 
       const schedule = await fetchTeamSchedule(team.id);
       if (currentDisplayedTeamId !== team.id) return;
+      // Clear again: another call may have filled the grid while this one was waiting
+      grid.innerHTML = "";
       statusBadge.textContent = !updatesPaused ? ""
         : espnScheduleIds.has(team.id) ? "(updates paused)" : "(updates paused • built-in schedule)";
 
@@ -1937,12 +1985,15 @@
       }
     }
 
-    // Update standings and this week's scores from ESPN; used on page load and every 30 seconds after
+    // Update standings and this week's scores from ESPN; used on page load and every 30 seconds after.
+    // Then downloads the team schedules that are due, without making the caller wait for them.
     function refreshScoresAndStandings() {
-      return Promise.all([
+      const updated = Promise.all([
         withSpinner("standings-spinner", syncLiveESPNStandings),
         withSpinner("weekly-games-spinner", syncLiveScoreboard)
       ]);
+      updated.then(downloadAllSchedules);
+      return updated;
     }
 
     // Pause stops the 30-second updates and the live-game page reloads; Resume updates right away
@@ -1972,9 +2023,8 @@
       } catch (e) {}
       renderPauseButton();
       if (!updatesPaused) {
-        // Team schedules may be out of date after a pause: drop them so they are fetched again
-        Object.keys(teamSchedulesCache).forEach(id => delete teamSchedulesCache[id]);
-        espnScheduleIds.clear();
+        // Team schedules may be out of date after a pause: download them all again (the old ones show until then)
+        Object.keys(scheduleFetchedAt).forEach(id => delete scheduleFetchedAt[id]);
         refreshScoresAndStandings();
         if (currentDisplayedTeamId) {
           const team = NFL_TEAMS.find(t => t.id === currentDisplayedTeamId);
@@ -2106,7 +2156,7 @@
         })(),
         preloadLogosAsBase64(),
         // Skip the opening update when the viewer left updates paused, and show the saved copy instead
-        updatesPaused ? (restoreSavedData(), renderPauseButton()) : refreshScoresAndStandings()
+        updatesPaused ? (restoreSavedData(), renderPauseButton()) : (restoreSavedSchedules(), refreshScoresAndStandings())
       ]);
 
       if (usData && usData.objects && usData.objects.states) {
@@ -2195,22 +2245,19 @@
           .attr("preserveAspectRatio", "xMidYMid meet");
 
         // Hover preview for mouse/trackpad only. On touch screens a hover handler that shows the card makes
-        // iPhone Safari treat the first tap as a hover (no click), leaving the card unpinned; the next tap
-        // elsewhere then hides it. Touch taps go straight to the click handler below and pin the card.
+        // iPhone Safari treat the first tap as a hover (no click), leaving the card unpinned.
+        // Touch taps go straight to the click handler below and pin the card.
+        // The card stays when the pointer leaves the logo; only its close button dismisses it.
         node.on("pointerenter", (e) => {
           if (e.pointerType === "mouse" && !pinnedTeam) showHoverCard(team);
-        });
-
-        node.on("pointerleave", (e) => {
-          if (e.pointerType === "mouse" && !pinnedTeam) hideHoverCard();
         });
 
         node.on("click", (e) => {
           e.stopPropagation();
           if (pinnedTeam === team) {
+            // Clicking the pinned team again unpins it (hovering switches teams again); the card stays
             pinnedTeam = null;
             d3.selectAll(".team-marker").classed("selected", false);
-            hideHoverCard();
           } else {
             selectAndFocusTeam(team);
           }
@@ -2221,21 +2268,13 @@
     const hoverCard = document.getElementById("hover-card");
     const hoverCardEmpty = document.getElementById("hover-card-empty");
 
-    // Clicking outside the team card dismisses it
-    document.addEventListener("click", (e) => {
-      if (hoverCard.classList.contains("hidden")) return;
-      if (
-        hoverCard.contains(e.target) ||
-        e.target.closest(".team-marker") ||
-        e.target.closest(".standings-team-row") ||
-        e.target.closest("[data-team-id]")
-      ) {
-        return;
-      }
+    // The close button is the only thing that dismisses the team card
+    function closeTeamCard() {
       pinnedTeam = null;
       d3.selectAll(".team-marker").classed("selected", false);
       hideHoverCard();
-    });
+    }
+    document.getElementById("card-close-btn").addEventListener("click", closeTeamCard);
 
     function formatRecord(team) {
       return team.ties > 0 ? `${team.wins}-${team.losses}-${team.ties}` : `${team.wins}-${team.losses}`;
