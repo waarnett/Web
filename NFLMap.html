@@ -1714,6 +1714,9 @@
       const grid = document.getElementById("card-schedule-grid");
       const statusBadge = document.getElementById("schedule-status-badge");
       statusBadge.textContent = "Loading schedule...";
+      // Hold the grid's height while it is empty, so the page doesn't shrink and grow back
+      // during a scroll to the card (Safari can drop a smooth scroll when the page height changes under it)
+      grid.style.minHeight = grid.offsetHeight ? `${grid.offsetHeight}px` : "";
       grid.innerHTML = "";
 
       const schedule = await fetchTeamSchedule(team.id);
@@ -1832,6 +1835,7 @@
 
         grid.appendChild(cell);
       });
+      grid.style.minHeight = "";
     }
 
     function renderThisWeeksGames() {
@@ -2292,8 +2296,31 @@
       d3.selectAll(".team-marker").classed("selected", false);
       d3.select(`#marker-${team.id}`).classed("selected", true);
       showHoverCard(team);
-      document.getElementById("team-info-wrapper").scrollIntoView({ behavior: "smooth", block: scrollToCard ? "start" : "nearest" });
+      const wrapper = document.getElementById("team-info-wrapper");
+      if (!scrollToCard) {
+        wrapper.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        return;
+      }
+      // Scroll so the card's top sits just below the sticky header (its scroll-mt-20 margin)
+      const headerGap = parseFloat(getComputedStyle(wrapper).scrollMarginTop) || 0;
+      const cardTarget = () => Math.max(0, wrapper.getBoundingClientRect().top + window.scrollY - headerGap);
+      window.scrollTo({ top: cardTarget(), behavior: "smooth" });
+      // Safety net: Mac Safari sometimes abandons a long smooth scroll up to the card.
+      // If the card still isn't in place shortly after, jump there (skipped if the viewer scrolls meanwhile).
+      clearTimeout(cardScrollCheckTimer);
+      cardScrollCheckTimer = setTimeout(() => {
+        if (Math.abs(wrapper.getBoundingClientRect().top - headerGap) > 2) {
+          window.scrollTo({ top: cardTarget(), behavior: "instant" });
+        }
+      }, 1200);
     }
+
+    // Pending safety-net check for the scroll to the team card (see selectAndFocusTeam);
+    // any scrolling by the viewer cancels it so the page doesn't jump back
+    let cardScrollCheckTimer = null;
+    ["wheel", "touchmove", "keydown"].forEach(evt =>
+      window.addEventListener(evt, () => clearTimeout(cardScrollCheckTimer), { passive: true })
+    );
 
     async function showHoverCard(team) {
       currentDisplayedTeamId = team.id;
