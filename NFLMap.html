@@ -2795,6 +2795,9 @@
     //   games: finished regular-season games, each once: [{ a, b, as, bs }] (team ids and their points)
     // and returns, per conference, the 7 seeds in order followed by every other team in wild-card order:
     //   { AFC: [{ team, seed, divWinner, note }], NFC: [...] }   note: which tiebreaker placed the team, if one did
+    // plus, for the standings, teams ordered by record with ties broken by the same NFL tiebreakers:
+    //   standings: { conf: { AFC: [ids], NFC: [ids] }, div: { "AFC West": [ids], ... } }
+    //   (conference lists use the wild-card tiebreakers, division lists the division tiebreakers)
     // Steps follow the NFL rules (nfl.com/standings/tie-breaking-procedures). Net touchdowns (a late step) isn't
     // in the data, so it's skipped; a tie that reaches the coin toss is broken alphabetically and labeled so.
     function computePlayoffPicture(teams, games) {
@@ -2929,7 +2932,7 @@
         return out;
       }
 
-      const picture = {};
+      const picture = { standings: { conf: {}, div: {} } };
       ["AFC", "NFC"].forEach(conf => {
         const confTeams = teams.filter(t => t.conference === conf);
         const divisions = [...new Set(confTeams.map(t => t.division))];
@@ -2940,6 +2943,7 @@
           const order = orderTeams(confTeams.filter(t => t.division === div).map(t => t.id),
             tied => pickBest(tied, DIVISION_STEPS));
           divOrder[div] = order.map(o => o.id);
+          picture.standings.div[`${conf} ${div}`] = divOrder[div];
           order.forEach(o => { divNotes[o.id] = o.note; divSteps[o.id] = o.step; });
         });
         const divRank = id => divOrder[byId[id].division].indexOf(id);
@@ -2964,6 +2968,8 @@
         const rest = orderTeams(confTeams.map(t => t.id).filter(id => !winners.includes(id)), pickWildCard)
           .map((o, i) => ({ team: byId[o.id], seed: i + 5, divWinner: false, note: o.note }));
         picture[conf] = [...seeds, ...rest];
+        // Whole conference by record (division winners not lifted to the top), ties broken as for wild cards
+        picture.standings.conf[conf] = orderTeams(confTeams.map(t => t.id), pickWildCard).map(o => o.id);
       });
       return picture;
     }
@@ -3114,7 +3120,32 @@
       container.appendChild(wrapper);
     }
 
+    // Standings order: by record, ties broken by the NFL tiebreakers (from computePlayoffPicture).
+    // Set by renderStandings; null until any game results are in, and then the simple sort below is used.
+    let tiebreakOrder = null;
+
     function sortTeamsByStandings(teams) {
+      if (!tiebreakOrder || !teams.length) return simpleSortTeams(teams);
+      const confs = [...new Set(teams.map(t => t.conference))];
+      const divs = [...new Set(teams.map(t => `${t.conference} ${t.division}`))];
+      const byId = Object.fromEntries(teams.map(t => [t.id, t]));
+      // One division: division tiebreakers. One conference: wild-card tiebreakers.
+      if (divs.length === 1) return tiebreakOrder.div[divs[0]].map(id => byId[id]);
+      if (confs.length === 1) return tiebreakOrder.conf[confs[0]].filter(id => byId[id]).map(id => byId[id]);
+      // Whole league: the NFL has no tiebreaker between conferences, so merge the two conference lists,
+      // taking the better record first and, on equal records, the simple sort's order (point differential, then points)
+      const lists = confs.map(c => tiebreakOrder.conf[c].filter(id => byId[id]).map(id => byId[id]));
+      const out = [];
+      while (lists.some(l => l.length)) {
+        const heads = lists.filter(l => l.length);
+        const best = heads.reduce((x, y) => simpleSortTeams([x[0], y[0]])[0] === x[0] ? x : y);
+        out.push(best.shift());
+      }
+      return out;
+    }
+
+    // Win percentage, then wins, point differential and points scored (used before game results are in)
+    function simpleSortTeams(teams) {
       return [...teams].sort((a, b) => {
         const pctDiff = getWinPct(b) - getWinPct(a);
         if (Math.abs(pctDiff) > 0.0001) return pctDiff;
@@ -3235,7 +3266,9 @@
       const container = document.getElementById("standings-container");
       container.innerHTML = "";
       renderPlayoffToggle();
-      teamStrengths = computeStrengths(NFL_TEAMS, collectFinishedGames());
+      const games = collectFinishedGames();
+      teamStrengths = computeStrengths(NFL_TEAMS, games);
+      tiebreakOrder = games.length ? computePlayoffPicture(NFL_TEAMS, games).standings : null;
       if (showPlayoffs) {
         renderPlayoffPicture(container);
         return;
