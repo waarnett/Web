@@ -278,12 +278,15 @@
       <div id="division-filter-group" class="bg-white p-1 rounded-xl border border-slate-200 flex items-center text-xs font-semibold gap-1 shadow-xs"></div>
 
       <!-- Sort by Division Checkbox -->
-      <label class="bg-white px-3.5 py-2 rounded-xl border border-slate-200 flex items-center gap-2 text-xs font-semibold text-slate-700 shadow-xs cursor-pointer hover:bg-slate-50 transition">
+      <label id="sort-by-division-label" class="bg-white px-3.5 py-2 rounded-xl border border-slate-200 flex items-center gap-2 text-xs font-semibold text-slate-700 shadow-xs cursor-pointer hover:bg-slate-50 transition">
         <input type="checkbox" id="sort-by-division-checkbox" autocomplete="off" onchange="toggleSortByDivision(this.checked)" class="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer">
         <span>Sort by division</span>
         <!-- Shown while standings are being updated from ESPN (see withSpinner) -->
         <span id="standings-spinner" class="invisible w-3.5 h-3.5 rounded-full border-2 border-slate-200 border-t-blue-600 animate-spin" title="Updating standings" aria-label="Updating standings"></span>
       </label>
+
+      <!-- Switches between the standings and the playoff picture (see togglePlayoffView) -->
+      <button id="playoff-toggle-btn" type="button" onclick="togglePlayoffView()" class="bg-white px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 shadow-xs hover:bg-slate-50 transition">Show Playoffs</button>
     </div>
 
     <!-- Standings Container (League / Conference / Division) + Legend Note -->
@@ -1115,7 +1118,7 @@
         localStorage.setItem(SAVED_DATA_KEY, JSON.stringify({
           savedAt: savedDataTime,
           teams: NFL_TEAMS.map(t => ({ id: t.id, wins: t.wins, losses: t.losses, ties: t.ties, pf: t.pf, pa: t.pa,
-            divRec: t.divRec, confRec: t.confRec, clincher: t.clincher })),
+            divRec: t.divRec, confRec: t.confRec, clincher: t.clincher, espnSeed: t.espnSeed })),
           currentWeekNumber,
           currentWeekGames,
           liveGamesByTeam,
@@ -1689,6 +1692,7 @@
       if (!results.some(r => r.status === "fulfilled")) return;
       saveLatestData();
       renderPauseButton();  // the "As of" time changes if updates were paused during the download
+      if (showPlayoffs) renderStandings();  // tiebreakers use the game results in the schedules
       const shown = due.find(t => t.id === currentDisplayedTeamId);
       if (shown) renderTeamScheduleInCard(shown);
     }
@@ -2047,7 +2051,7 @@
 
         // Fingerprint of the standings fields, to skip redrawing when ESPN's numbers haven't changed
         const standingsKey = () => JSON.stringify(NFL_TEAMS.map(t =>
-          [t.wins, t.losses, t.ties, t.pf, t.pa, t.divRec, t.confRec, t.clincher]));
+          [t.wins, t.losses, t.ties, t.pf, t.pa, t.divRec, t.confRec, t.clincher, t.espnSeed]));
         const keyBefore = standingsKey();
 
         data.children.forEach(conf => {
@@ -2067,6 +2071,7 @@
               const divRec = getDisplay("Division", "vsdiv");
               const confRec = getDisplay("vs. Conf.", "vsconf");
               const clincherVal = getDisplay("clincher", "clincher");
+              const seed = getStat("playoffSeed");
 
               if (w !== undefined) teamObj.wins = w;
               if (l !== undefined) teamObj.losses = l;
@@ -2076,6 +2081,7 @@
               if (divRec) teamObj.divRec = divRec;
               if (confRec) teamObj.confRec = confRec;
               if (clincherVal) teamObj.clincher = clincherVal.toLowerCase();
+              if (seed) teamObj.espnSeed = seed;  // ESPN's own playoff seed, to check the playoff picture against
             }
           });
         });
@@ -2106,6 +2112,12 @@
     } catch (e) {}
     // Set the checkbox from the saved value (the browser may otherwise restore a stale checked state on reload)
     document.getElementById("sort-by-division-checkbox").checked = sortByDivision;
+    // "Show Playoffs" (playoff picture in place of the standings) is remembered the same way
+    const SHOW_PLAYOFFS_KEY = "nfl_map_show_playoffs";
+    let showPlayoffs = false;
+    try {
+      showPlayoffs = localStorage.getItem(SHOW_PLAYOFFS_KEY) === "true";
+    } catch (e) {}
     let pinnedTeam = null;
     let currentDisplayedTeamId = null;
 
@@ -2440,6 +2452,25 @@
       renderStandings();
     }
 
+    function togglePlayoffView() {
+      showPlayoffs = !showPlayoffs;
+      try {
+        localStorage.setItem(SHOW_PLAYOFFS_KEY, String(showPlayoffs));
+      } catch (e) {}
+      renderStandings();
+    }
+
+    // Button label, and the division picker and "Sort by division" (which don't apply to the playoff picture) dimmed
+    function renderPlayoffToggle() {
+      document.getElementById("playoff-toggle-btn").textContent = showPlayoffs ? "Show Standings" : "Show Playoffs";
+      ["division-filter-group", "sort-by-division-label"].forEach(id => {
+        const el = document.getElementById(id);
+        el.classList.toggle("opacity-40", showPlayoffs);
+        el.classList.toggle("pointer-events-none", showPlayoffs);
+        el.setAttribute("aria-disabled", String(showPlayoffs));
+      });
+    }
+
     function applyFilters() {
       d3.selectAll(".team-marker").each(function() {
         const item = d3.select(this);
@@ -2758,6 +2789,303 @@
       return result;
     }
 
+    // ---------- Playoff picture: seeding by the NFL's tiebreaking procedures ----------
+    // computePlayoffPicture(teams, games) is a pure function of
+    //   teams: [{ id, conference, division, wins, losses, ties, pf, pa }]
+    //   games: finished regular-season games, each once: [{ a, b, as, bs }] (team ids and their points)
+    // and returns, per conference, the 7 seeds in order followed by every other team in wild-card order:
+    //   { AFC: [{ team, seed, divWinner, note }], NFC: [...] }   note: which tiebreaker placed the team, if one did
+    // Steps follow the NFL rules (nfl.com/standings/tie-breaking-procedures). Net touchdowns (a late step) isn't
+    // in the data, so it's skipped; a tie that reaches the coin toss is broken alphabetically and labeled so.
+    function computePlayoffPicture(teams, games) {
+      const byId = Object.fromEntries(teams.map(t => [t.id, t]));
+      const results = Object.fromEntries(teams.map(t => [t.id, []]));   // id -> [{ opp, pf, pa }]
+      games.forEach(g => {
+        if (results[g.a] && results[g.b]) {
+          results[g.a].push({ opp: g.b, pf: g.as, pa: g.bs });
+          results[g.b].push({ opp: g.a, pf: g.bs, pa: g.as });
+        }
+      });
+      const EPS = 1e-9;
+      const recordPct = t => {
+        const n = t.wins + t.losses + t.ties;
+        return n ? (t.wins + 0.5 * t.ties) / n : 0;
+      };
+      const pctOf = list => list.length
+        ? list.reduce((s, r) => s + (r.pf > r.pa ? 1 : r.pf === r.pa ? 0.5 : 0), 0) / list.length
+        : null;
+      const sameConf = (id, opp) => byId[opp] && byId[opp].conference === byId[id].conference;
+      const sameDiv = (id, opp) => sameConf(id, opp) && byId[opp].division === byId[id].division;
+      const netPoints = list => list.reduce((s, r) => s + r.pf - r.pa, 0);
+
+      // Opponents every team in the group has played (the group's own teams excluded)
+      const commonOpponents = group => {
+        const sets = group.map(id => new Set(results[id].map(r => r.opp)));
+        return [...sets[0]].filter(o => !group.includes(o) && sets.every(s => s.has(o)));
+      };
+      const commonGames = (id, group) => {
+        const common = new Set(commonOpponents(group));
+        return results[id].filter(r => common.has(r.opp));
+      };
+      // Combined record of a list of teams, each counted once per entry
+      const combinedPct = ids => {
+        let w = 0, n = 0;
+        ids.forEach(o => { const t = byId[o]; if (!t) return; w += t.wins + 0.5 * t.ties; n += t.wins + t.losses + t.ties; });
+        return n ? w / n : 0;
+      };
+      const sov = id => combinedPct(results[id].filter(r => r.pf > r.pa).map(r => r.opp));
+      const sos = id => combinedPct(results[id].map(r => r.opp));
+      // Combined ranking in points scored and points allowed (1 = best); lower is better
+      const pointsRank = (id, pool) => {
+        const t = byId[id];
+        return 1 + pool.filter(o => o.pf > t.pf).length + 1 + pool.filter(o => o.pa < t.pa).length;
+      };
+      const confPool = id => teams.filter(o => o.conference === byId[id].conference);
+
+      // Each step gives each tied team a score (higher is better) or returns null when it doesn't apply
+      const scoreBy = fn => group => Object.fromEntries(group.map(id => [id, fn(id, group)]));
+      const headToHead = group => {
+        // Division ties: best record in games among the tied teams (skipped until each has played one of the others)
+        const lists = group.map(id => results[id].filter(r => group.includes(r.opp) && r.opp !== id));
+        if (lists.some(l => !l.length)) return null;
+        return Object.fromEntries(group.map((id, i) => [id, pctOf(lists[i])]));
+      };
+      const headToHeadWildCard = group => {
+        if (group.length === 2) return headToHead(group);
+        // Three or more: applies only if one team beat each of the others, or lost to each of the others
+        const beat = (x, y) => results[x].some(r => r.opp === y && r.pf > r.pa);
+        const sweeper = group.find(x => group.every(y => y === x || beat(x, y)));
+        if (sweeper) return Object.fromEntries(group.map(id => [id, id === sweeper ? 1 : 0]));
+        const swept = group.find(x => group.every(y => y === x || beat(y, x)));
+        if (swept) return Object.fromEntries(group.map(id => [id, id === swept ? 0 : 1]));
+        return null;
+      };
+      const commonGamesStep = minGames => group => {
+        const lists = group.map(id => commonGames(id, group));
+        if (lists.some(l => l.length < minGames || !l.length)) return null;
+        return Object.fromEntries(group.map((id, i) => [id, pctOf(lists[i])]));
+      };
+      const coinToss = group => {
+        const first = [...group].sort()[0];
+        return Object.fromEntries(group.map(id => [id, id === first ? 1 : 0]));
+      };
+
+      const DIVISION_STEPS = [
+        ["head-to-head", headToHead],
+        ["division record", scoreBy(id => pctOf(results[id].filter(r => sameDiv(id, r.opp))) ?? 0)],
+        ["common games", commonGamesStep(1)],
+        ["conference record", scoreBy(id => pctOf(results[id].filter(r => sameConf(id, r.opp))) ?? 0)],
+        ["strength of victory", scoreBy(sov)],
+        ["strength of schedule", scoreBy(sos)],
+        ["points rank in conference", scoreBy(id => -pointsRank(id, confPool(id)))],
+        ["points rank in NFL", scoreBy(id => -pointsRank(id, teams))],
+        ["net points in common games", scoreBy((id, group) => netPoints(commonGames(id, group)))],
+        ["net points", scoreBy(id => netPoints(results[id]))],
+        ["coin toss (not yet held; alphabetical)", coinToss]
+      ];
+      const WILD_CARD_STEPS = [
+        ["head-to-head", headToHeadWildCard],
+        ["conference record", scoreBy(id => pctOf(results[id].filter(r => sameConf(id, r.opp))) ?? 0)],
+        ["common games", commonGamesStep(4)],
+        ["strength of victory", scoreBy(sov)],
+        ["strength of schedule", scoreBy(sos)],
+        ["points rank in conference", scoreBy(id => -pointsRank(id, confPool(id)))],
+        ["points rank in NFL", scoreBy(id => -pointsRank(id, teams))],
+        ["net points in conference games", scoreBy(id => netPoints(results[id].filter(r => sameConf(id, r.opp))))],
+        ["net points", scoreBy(id => netPoints(results[id]))],
+        ["coin toss (not yet held; alphabetical)", coinToss]
+      ];
+
+      // The best team of a group tied on record, and the step that decided it. Whenever a step leaves
+      // fewer (but still several) teams tied, the procedure starts over at step 1 with just those teams.
+      function pickBest(group, steps) {
+        if (group.length === 1) return { id: group[0], step: null };
+        for (const [label, step] of steps) {
+          const scores = step(group);
+          if (!scores) continue;
+          const best = Math.max(...group.map(id => scores[id]));
+          const top = group.filter(id => scores[id] >= best - EPS);
+          if (top.length === group.length) continue;
+          if (top.length === 1) return { id: top[0], step: label };
+          return pickBest(top, steps);
+        }
+        return { id: [...group].sort()[0], step: "coin toss (not yet held; alphabetical)" };
+      }
+      const teamName = id => byId[id].shortName || id.toUpperCase();
+      const describe = (id, group, step) =>
+        `Ahead of ${group.filter(o => o !== id).map(teamName).join(", ")} on ${step}`;
+
+      // Order a list by record, breaking ties with the given picker; returns [{ id, note }]
+      function orderTeams(ids, pick) {
+        const left = [...ids];
+        const out = [];
+        while (left.length) {
+          const bestPct = Math.max(...left.map(id => recordPct(byId[id])));
+          const tied = left.filter(id => recordPct(byId[id]) >= bestPct - EPS);
+          const { id, step, group, note } = pick(tied);
+          out.push({ id, step, note: note ?? (step ? describe(id, group || tied, step) : "") });
+          left.splice(left.indexOf(id), 1);
+        }
+        return out;
+      }
+
+      const picture = {};
+      ["AFC", "NFC"].forEach(conf => {
+        const confTeams = teams.filter(t => t.conference === conf);
+        const divisions = [...new Set(confTeams.map(t => t.division))];
+        const divOrder = {};     // division -> ordered ids
+        const divNotes = {};
+        const divSteps = {};
+        divisions.forEach(div => {
+          const order = orderTeams(confTeams.filter(t => t.division === div).map(t => t.id),
+            tied => pickBest(tied, DIVISION_STEPS));
+          divOrder[div] = order.map(o => o.id);
+          order.forEach(o => { divNotes[o.id] = o.note; divSteps[o.id] = o.step; });
+        });
+        const divRank = id => divOrder[byId[id].division].indexOf(id);
+
+        // Wild-card style pick: first keep only the highest-ranked tied team in each division
+        const pickWildCard = tied => {
+          const pruned = tied.filter(id => !tied.some(o => o !== id && byId[o].division === byId[id].division && divRank(o) < divRank(id)));
+          const res = pickBest(pruned, WILD_CARD_STEPS);
+          // Division mates tied with the pick were already behind it on the division tiebreaker
+          const mates = tied.filter(o => o !== res.id && byId[o].division === byId[res.id].division);
+          const notes = [res.step && describe(res.id, pruned, res.step),
+            mates.length && `Ahead of ${mates.map(teamName).join(", ")} on division tiebreaker (${divSteps[res.id] || "record"})`];
+          return { ...res, note: notes.filter(Boolean).join(". ") };
+        };
+
+        const winners = divisions.map(div => divOrder[div][0]);
+        const seeds = orderTeams(winners, pickWildCard).map((o, i) => ({
+          team: byId[o.id], seed: i + 1, divWinner: true,
+          note: [divNotes[o.id] && `Wins division: ${divNotes[o.id].charAt(0).toLowerCase()}${divNotes[o.id].slice(1)}`, o.note]
+            .filter(Boolean).join(". ")
+        }));
+        const rest = orderTeams(confTeams.map(t => t.id).filter(id => !winners.includes(id)), pickWildCard)
+          .map((o, i) => ({ team: byId[o.id], seed: i + 5, divWinner: false, note: o.note }));
+        picture[conf] = [...seeds, ...rest];
+      });
+      return picture;
+    }
+
+    // Finished regular-season games from the team schedules downloaded from ESPN, each game once
+    function collectFinishedGames() {
+      const seen = new Set();
+      const games = [];
+      espnScheduleIds.forEach(id => {
+        (teamSchedulesCache[id] || []).forEach(s => {
+          if (s.isBye || s.status !== "FINAL" || !s.oppId || !s.scoreStr) return;
+          const key = `${s.week}:${[id, s.oppId].sort().join("-")}`;
+          if (seen.has(key)) return;
+          seen.add(key);
+          const [mine, theirs] = s.scoreStr.split("-").map(Number);
+          games.push({ a: id, b: s.oppId, as: mine, bs: theirs });
+        });
+      });
+      return games;
+    }
+
+    const CONTENDERS_SHOWN = 4;
+
+    // One playoff slot: seed, logo, name and record, then the round-one matchup (or how far out a contender is)
+    // and, when a tiebreaker placed the team, which one
+    function createPlayoffMiniCard(entry, conf, picture, seventh) {
+      const { team, seed, note } = entry;
+      const isContender = seed > 7;
+      const card = document.createElement("div");
+      card.className = `flex items-start gap-2.5 bg-white border rounded-xl px-3 py-2.5 shadow-sm hover:bg-slate-50 transition cursor-pointer ${isContender ? "border-dashed border-slate-300" : "border-slate-200"}`;
+      card.onclick = (e) => {
+        e.stopPropagation();
+        selectAndFocusTeam(team, true);
+      };
+      const seedColor = isContender ? "bg-slate-200 text-slate-600" : conf === "AFC" ? "bg-red-700 text-white" : "bg-blue-700 text-white";
+      const opponentOf = s => picture[s - 1]?.team;
+      let detail;
+      if (isContender) {
+        const gb = formatGamesBack(seventh, team);
+        detail = gb === "-" ? `Tied with #7 ${seventh.shortName}`
+          : `${gb} ${gb === "1" || gb === "½" ? "game" : "games"} behind #7 ${seventh.shortName}`;
+      } else if (seed === 1) {
+        detail = "First-round bye";
+      } else if (seed <= 4) {
+        detail = `Hosts #${9 - seed} ${opponentOf(9 - seed).shortName}`;
+      } else {
+        detail = `At #${9 - seed} ${opponentOf(9 - seed).shortName}`;
+      }
+      const label = entry.divWinner ? `${conf} ${team.division} leader` : `${conf} ${team.division}`;
+      const clincherCode = getTeamClincherCode(team);
+      const clincherHtml = clincherCode ? `<span class="font-mono font-bold text-slate-500 mr-0.5">${clincherCode}-</span>` : "";
+      const logoSrc = logoBase64Cache[team.id] || team.logo;
+      card.innerHTML = `
+        <span class="flex-shrink-0 w-6 h-6 mt-0.5 rounded-md text-xs font-bold flex items-center justify-center ${seedColor}">${seed}</span>
+        <img src="${logoSrc}" alt="" class="w-8 h-8 object-contain flex-shrink-0" />
+        <div class="min-w-0 flex-1">
+          <div class="flex items-baseline justify-between gap-2">
+            <span class="text-sm font-semibold text-slate-800 min-w-0">${clincherHtml}${team.shortName}</span>
+            <span class="font-mono text-xs font-bold text-slate-900 flex-shrink-0">${formatRecord(team)}</span>
+          </div>
+          <div class="text-[11px] text-slate-500 leading-snug">${label} &bull; ${detail}</div>
+          ${note ? `<div class="text-[10px] text-slate-400 italic leading-snug mt-0.5">${note}</div>` : ""}
+        </div>
+      `;
+      return card;
+    }
+
+    // The playoff picture: per conference, the 4 division leaders, the 3 wild cards and the next few teams
+    function renderPlayoffPicture(container) {
+      const games = collectFinishedGames();
+      const picture = computePlayoffPicture(NFL_TEAMS, games);
+      // Tiebreakers need every team's results; until all schedules are in, say so
+      const gamesPerTeam = {};
+      games.forEach(g => { gamesPerTeam[g.a] = (gamesPerTeam[g.a] || 0) + 1; gamesPerTeam[g.b] = (gamesPerTeam[g.b] || 0) + 1; });
+      const complete = NFL_TEAMS.every(t => (gamesPerTeam[t.id] || 0) === t.wins + t.losses + t.ties);
+
+      const wrapper = document.createElement("div");
+      wrapper.className = "w-full flex flex-col gap-6";
+      const confs = currentConference === "BOTH" ? ["NFC", "AFC"] : [currentConference];
+      confs.forEach(conf => {
+        const entries = picture[conf];
+        const seventh = entries[6].team;
+        const section = document.createElement("div");
+        section.className = "bg-slate-50 border border-slate-200 rounded-2xl shadow-md overflow-hidden";
+        const headerBg = conf === "AFC" ? "bg-red-700" : "bg-blue-700";
+        section.innerHTML = `<div class="${headerBg} text-white px-4 py-2.5 text-sm font-bold uppercase tracking-wider">${conf} Playoff Picture</div>`;
+
+        const grid = document.createElement("div");
+        grid.className = "grid grid-cols-1 md:grid-cols-3 gap-4 p-4";
+        const contenders = entries.slice(7).filter(e => getTeamClincherCode(e.team) !== "e").slice(0, CONTENDERS_SHOWN);
+        [
+          ["Division Leaders", entries.slice(0, 4)],
+          ["Wild Cards", entries.slice(4, 7)],
+          ["In the Hunt", contenders]
+        ].forEach(([title, list]) => {
+          const col = document.createElement("div");
+          col.className = "flex flex-col gap-2 min-w-0";
+          col.innerHTML = `<div class="text-[11px] font-bold uppercase tracking-wider text-slate-500 px-1">${title}</div>`;
+          list.forEach(entry => col.appendChild(createPlayoffMiniCard(entry, conf, entries, seventh)));
+          if (!list.length) col.insertAdjacentHTML("beforeend", `<div class="text-xs text-slate-400 px-1">No one else is still in contention</div>`);
+          grid.appendChild(col);
+        });
+        section.appendChild(grid);
+
+        // Check against ESPN's own seeding (from the standings feed)
+        const differs = entries.slice(0, 7).filter(e => e.team.espnSeed && e.team.espnSeed !== e.seed);
+        const haveEspn = entries.some(e => e.team.espnSeed);
+        const status = !complete
+          ? "Tiebreakers use the team schedules downloaded so far; some results are still missing."
+          : !haveEspn ? ""
+          : differs.length
+            ? `ESPN's seeding differs: ${differs.map(e => `${e.team.shortName} #${e.team.espnSeed}`).join(", ")}.`
+            : "Seeds match ESPN's playoff seeding.";
+        if (status) {
+          section.insertAdjacentHTML("beforeend",
+            `<p class="text-[11px] text-slate-500 px-4 pb-3 -mt-1">${status}</p>`);
+        }
+        wrapper.appendChild(section);
+      });
+      container.appendChild(wrapper);
+    }
+
     function sortTeamsByStandings(teams) {
       return [...teams].sort((a, b) => {
         const pctDiff = getWinPct(b) - getWinPct(a);
@@ -2878,6 +3206,11 @@
     function renderStandings() {
       const container = document.getElementById("standings-container");
       container.innerHTML = "";
+      renderPlayoffToggle();
+      if (showPlayoffs) {
+        renderPlayoffPicture(container);
+        return;
+      }
 
       // NFC first (left column at >=1020px), AFC second (right column at >=1020px); divisions: West, North, South, East
       const divisionOrder = ["West", "North", "South", "East"];
