@@ -257,6 +257,8 @@
           <div id="card-schedule-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 lg:grid-cols-9 gap-2">
             <!-- Dynamically populated with 18 weeks of interactive schedule tiles -->
           </div>
+          <!-- Strength of the games left (see renderRemainingSchedule) -->
+          <p id="card-remaining-sos" class="mt-2.5 text-[11px] text-slate-500"></p>
         </div>
       </div>
     </div>
@@ -1840,6 +1842,45 @@
         grid.appendChild(cell);
       });
       grid.style.minHeight = "";
+      renderRemainingSchedule(team, schedule);
+    }
+
+    // Combined current record of a team's opponents in the games it hasn't finished (a team met twice counts twice)
+    function remainingScheduleStrength(schedule) {
+      let w = 0, n = 0, games = 0;
+      schedule.forEach(s => {
+        if (s.isBye || s.status === "FINAL" || !s.oppId) return;
+        const opp = NFL_TEAMS.find(t => t.id === s.oppId);
+        if (!opp) return;
+        games++;
+        w += opp.wins + 0.5 * opp.ties;
+        n += opp.wins + opp.losses + opp.ties;
+      });
+      return { games, pct: n ? w / n : null };
+    }
+
+    // Under the schedule tiles: strength of the remaining schedule, its rank in the NFL (once every team's
+    // schedule is in), and the strength of the schedule played so far for comparison
+    function renderRemainingSchedule(team, schedule) {
+      const el = document.getElementById("card-remaining-sos");
+      const { games, pct } = remainingScheduleStrength(schedule);
+      if (!games || pct === null) {
+        el.textContent = "";
+        return;
+      }
+      let rankTxt = "";
+      if (NFL_TEAMS.every(t => espnScheduleIds.has(t.id) && teamSchedulesCache[t.id])) {
+        const others = NFL_TEAMS.map(t => remainingScheduleStrength(teamSchedulesCache[t.id]))
+          .filter(r => r.games && r.pct !== null);
+        const rank = 1 + others.filter(r => r.pct > pct + 1e-9).length;
+        const suffix = (rank % 100 >= 11 && rank % 100 <= 13) ? "th" : ({ 1: "st", 2: "nd", 3: "rd" })[rank % 10] || "th";
+        rankTxt = ` &bull; ${rank === 1 ? "hardest" : `${rank}${suffix} hardest`} of ${others.length}`;
+      }
+      const played = teamStrengths[team.id]?.sos;
+      const playedTxt = played !== null && played !== undefined ? ` &nbsp;(played so far: ${formatPct(played)})` : "";
+      el.innerHTML = `<span class="font-semibold text-slate-700">Remaining strength of schedule:</span> ` +
+        `<span class="font-mono font-bold text-slate-900">${formatPct(pct)}</span> ` +
+        `in ${games} ${games === 1 ? "game" : "games"}${rankTxt}${playedTxt}`;
     }
 
     function renderThisWeeksGames() {
