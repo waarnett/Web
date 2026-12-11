@@ -1860,11 +1860,12 @@
     }
 
     // Under the schedule tiles: strength of the remaining schedule, its rank in the NFL (once every team's
-    // schedule is in), and the strength of the schedule played so far for comparison
+    // schedule is in), and the strength of the schedule played so far for comparison; hidden before week 10
     function renderRemainingSchedule(team, schedule) {
       const el = document.getElementById("card-remaining-sos");
       const { games, pct } = remainingScheduleStrength(schedule);
-      if (!games || pct === null) {
+      // Only meaningful once records have settled: shown from week 10 on
+      if (currentWeekNumber < 10 || !games || pct === null) {
         el.textContent = "";
         return;
       }
