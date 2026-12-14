@@ -2122,7 +2122,10 @@
               if (pa !== undefined) teamObj.pa = pa;
               if (divRec) teamObj.divRec = divRec;
               if (confRec) teamObj.confRec = confRec;
-              if (clincherVal) teamObj.clincher = clincherVal.toLowerCase();
+              // ESPN's letters differ from the NFL's (used in this page's legend): ESPN z = division, y = wild card,
+              // * = #1 seed (bye); NFL y = division, x = playoff berth, z = #1 seed (bye)
+              const ESPN_TO_NFL_CLINCHER = { z: "y", y: "x", "*": "z", x: "x", e: "e" };
+              if (clincherVal) teamObj.clincher = ESPN_TO_NFL_CLINCHER[clincherVal.toLowerCase()] || "";
               if (seed) teamObj.espnSeed = seed;  // ESPN's own playoff seed, to check the playoff picture against
             }
           });
