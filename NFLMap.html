@@ -3128,7 +3128,7 @@
         const section = document.createElement("div");
         section.className = "bg-slate-50 border border-slate-200 rounded-2xl shadow-md overflow-hidden";
         const headerBg = conf === "AFC" ? "bg-red-700" : "bg-blue-700";
-        section.innerHTML = `<div class="${headerBg} text-white px-4 py-2.5 text-sm font-bold uppercase tracking-wider">${conf} Playoff Picture</div>`;
+        section.innerHTML = `<div class="${headerBg} text-white px-4 py-2.5 text-sm font-bold uppercase tracking-wider flex items-center gap-2">${headerLogoHtml(conf)}<span>${conf} Playoff Picture</span></div>`;
 
         const grid = document.createElement("div");
         grid.className = "grid grid-cols-1 md:grid-cols-3 gap-4 p-4";
@@ -3213,6 +3213,18 @@
      * @param {Array} teamsList
      * @param {boolean} showRank - False for single-division cards (4 teams), true for longer conference/league lists
      */
+    // Small conference / league logo for card headers, on a white disc so it shows on the red / blue / slate header
+    const HEADER_LOGOS = {
+      AFC: "https://a.espncdn.com/i/teamlogos/nfl/500/afc.png",
+      NFC: "https://a.espncdn.com/i/teamlogos/nfl/500/nfc.png",
+      NFL: "https://a.espncdn.com/i/teamlogos/leagues/500/nfl.png"
+    };
+    function headerLogoHtml(key) {
+      const src = HEADER_LOGOS[key];
+      if (!src) return "";
+      return `<span class="inline-flex w-6 h-6 rounded-full bg-white items-center justify-center flex-shrink-0"><img src="${src}" alt="${key}" class="w-5 h-5 object-contain"></span>`;
+    }
+
     function createStandingsCard(title, headerBgClass, teamsList, showRank = false) {
       const card = document.createElement("div");
       // max-w-max: the card is never wider than its columns at full width (no empty space after team names)
@@ -3248,7 +3260,7 @@
       // Record columns (W-L-T, DIV, CONF) are left-aligned, header and values, so a tie's extra "-T" sticks out to the right
       const headerRecord = "text-left text-[11px] opacity-90 font-semibold font-mono";
       header.innerHTML = `
-        <div class="min-w-0 pr-1"><span class="text-sm">${title}</span></div>
+        <div class="min-w-0 pr-1 flex items-center gap-2">${headerLogoHtml(title.slice(0, 3))}<span class="text-sm">${title}</span></div>
         <span class="${headerRecord}">W-L-T</span>
         <span class="${headerStat}">PCT</span>
         <span class="${headerStat}">GB</span>
@@ -3393,14 +3405,14 @@
       if (currentConference === "BOTH") {
         const sortedLeague = sortTeamsByStandings(NFL_TEAMS);
         container.appendChild(
-          createStandingsCard("NFL League (32 Teams)", "bg-slate-800", sortedLeague, true)
+          createStandingsCard("NFL League", "bg-slate-800", sortedLeague, true)
         );
       } else {
         const confTeams = NFL_TEAMS.filter(t => t.conference === currentConference);
         const sortedConf = sortTeamsByStandings(confTeams);
         const bgClass = currentConference === "AFC" ? "bg-red-700" : "bg-blue-700";
         container.appendChild(
-          createStandingsCard(`${currentConference} Conference (16 Teams)`, bgClass, sortedConf, true)
+          createStandingsCard(`${currentConference} Conference`, bgClass, sortedConf, true)
         );
       }
     }
