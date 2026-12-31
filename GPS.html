@@ -395,6 +395,21 @@
       margin-top: 4px;
     }
 
+    .linkish {
+      padding: 0;
+      border: 0;
+      background: none;
+      color: var(--label);
+      font: inherit;
+      text-decoration: underline;
+      cursor: pointer;
+    }
+
+    .linkish:disabled {
+      opacity: .6;
+      cursor: default;
+    }
+
     .message {
       margin-top: 12px;
       padding: 12px 14px;
@@ -566,9 +581,10 @@
         <div class="sub" id="altSub"></div>
       </div>
       <div class="card tile">
-        <div class="label">Heading</div>
-        <button class="value mid empty" id="heading" data-group="heading" title="Click to change format">—</button>
-        <div class="sub" id="headingSub"></div>
+        <div class="label">Course</div>
+        <button class="value mid empty" id="course" data-group="north" title="Click to switch between true and magnetic north">—</button>
+        <div class="sub" id="courseSub"></div>
+        <div class="sub" id="declination"></div>
       </div>
       <div class="card tile">
         <div class="label">Time of fix</div>
@@ -593,6 +609,9 @@
 
     <p class="hint">Click any value to change its format or units.</p>
     <p class="hint" id="wakeNote" hidden></p>
+    <p class="hint"><span id="wmmNote"></span>
+      <button class="linkish" type="button" id="wmmUpdate">Update coefficients</button>
+      <span id="wmmStatus" role="status"></span></p>
   </main>
 
   <dialog id="autoDialog" aria-labelledby="autoTitle">
@@ -621,7 +640,7 @@
       var UNIT_MODES = ['m', 'ft'];
       var TIME_MODES = ['local', 'utc'];
       var SPEED_MODES = ['ms', 'kmh', 'mph', 'kn'];   // meters/second, km/hour, miles/hour, knots
-      var HEADING_MODES = ['deg', 'compass'];
+      var NORTH_MODES = ['true', 'magnetic'];         // which north the course is measured from
       var SPEED_UNITS = {
         ms: { factor: 1, label: 'm/s' },
         kmh: { factor: 3.6, label: 'km/h' },
@@ -634,14 +653,14 @@
       var $ = function (id) { return document.getElementById(id); };
 
       // ---------- saved preferences ----------
-      var prefs = { coord: 'dms', unit: 'm', time: 'local', speed: 'ms', heading: 'deg', auto: 0 };
+      var prefs = { coord: 'dms', unit: 'm', time: 'local', speed: 'ms', north: 'true', auto: 0 };
       try {
         var saved = JSON.parse(localStorage.getItem('gpsPrefs') || '{}');
         if (COORD_MODES.indexOf(saved.coord) >= 0) prefs.coord = saved.coord;
         if (UNIT_MODES.indexOf(saved.unit) >= 0) prefs.unit = saved.unit;
         if (TIME_MODES.indexOf(saved.time) >= 0) prefs.time = saved.time;
         if (SPEED_MODES.indexOf(saved.speed) >= 0) prefs.speed = saved.speed;
-        if (HEADING_MODES.indexOf(saved.heading) >= 0) prefs.heading = saved.heading;
+        if (NORTH_MODES.indexOf(saved.north) >= 0) prefs.north = saved.north;
         if (typeof saved.auto === 'number' && saved.auto >= 0 && saved.auto <= 86400) prefs.auto = Math.round(saved.auto);
       } catch (e) { /* storage unavailable: use defaults */ }
 
@@ -716,6 +735,96 @@
         return perRadian * Math.PI / 180;
       }
 
+      // ---------- magnetic declination ----------
+      // The angle from true north to magnetic north (east positive), from the World Magnetic Model
+      // (WMM) by NOAA and the British Geological Survey. It is worked out here, so no lookup service
+      // is needed. Each release is valid for five years from its epoch. WMM2025 is built in; the
+      // "Update coefficients" link fetches the current release from NOAA (see further down).
+      var WMM_YEARS = 5;
+      var WMM_DEGREE = 12;
+      var WMM_RADIUS = 6371200;   // the model's reference radius, meters
+      // g, h (nanotesla) and their yearly changes, for n = 1..12 and m = 0..n
+      var wmm = { name: 'WMM2025', epoch: 2025, issued: Date.UTC(2024, 10, 13), coefs: [
+        -29351.8,0,12,0, -1410.8,4545.4,9.7,-21.5,
+        -2556.6,0,-11.6,0, 2951.1,-3133.6,-5.2,-27.7, 1649.3,-815.1,-8,-12.1,
+        1361,0,-1.3,0, -2404.1,-56.6,-4.2,4, 1243.8,237.5,0.4,-0.3, 453.6,-549.5,-15.6,-4.1,
+        895,0,-1.6,0, 799.5,278.6,-2.4,-1.1, 55.7,-133.9,-6,4.1, -281.1,212,5.6,1.6, 12.1,-375.6,-7,-4.4,
+        -233.2,0,0.6,0, 368.9,45.4,1.4,-0.5, 187.2,220.2,0,2.2, -138.7,-122.9,0.6,0.4, -142,43,2.2,1.7,
+        20.9,106.1,0.9,1.9,
+        64.4,0,-0.2,0, 63.8,-18.4,-0.4,0.3, 76.9,16.8,0.9,-1.6, -115.7,48.8,1.2,-0.4, -40.9,-59.8,-0.9,0.9,
+        14.9,10.9,0.3,0.7, -60.7,72.7,0.9,0.9,
+        79.5,0,0,0, -77,-48.9,-0.1,0.6, -8.8,-14.4,-0.1,0.5, 59.3,-1,0.5,-0.8, 15.8,23.4,-0.1,0,
+        2.5,-7.4,-0.8,-1, -11.1,-25.1,-0.8,0.6, 14.2,-2.3,0.8,-0.2,
+        23.2,0,-0.1,0, 10.8,7.1,0.2,-0.2, -17.5,-12.6,0,0.5, 2,11.4,0.5,-0.4, -21.7,-9.7,-0.1,0.4,
+        16.9,12.7,0.3,-0.5, 15,0.7,0.2,-0.6, -16.8,-5.2,0,0.3, 0.9,3.9,0.2,0.2,
+        4.6,0,0,0, 7.8,-24.8,-0.1,-0.3, 3,12.2,0.1,0.3, -0.2,8.3,0.3,-0.3, -2.5,-3.3,-0.3,0.3,
+        -13.1,-5.2,0,0.2, 2.4,7.2,0.3,-0.1, 8.6,-0.6,-0.1,-0.2, -8.7,0.8,0.1,0.4, -12.9,10,-0.1,0.1,
+        -1.3,0,0.1,0, -6.4,3.3,0,0, 0.2,0,0.1,0, 2,2.4,0.1,-0.2, -1,5.3,0,0.1,
+        -0.6,-9.1,-0.3,-0.1, -0.9,0.4,0,0.1, 1.5,-4.2,-0.1,0, 0.9,-3.8,-0.1,-0.1, -2.7,0.9,0,0.2,
+        -3.9,-9.1,0,0,
+        2.9,0,0,0, -1.5,0,0,0, -2.5,2.9,0,0.1, 2.4,-0.6,0,0, -0.6,0.2,0,0.1,
+        -0.1,0.5,-0.1,0, -0.6,-0.3,0,0, -0.1,-1.2,0,0.1, 1.1,-1.7,-0.1,0, -1,-2.9,-0.1,0,
+        -0.2,-1.8,-0.1,0, 2.6,-2.3,-0.1,0,
+        -2,0,0,0, -0.2,-1.3,0,0, 0.3,0.7,0,0, 1.2,1,0,-0.1, -1.3,-1.4,0,0.1,
+        0.6,0,0,0, 0.6,0.6,0.1,0, 0.5,-0.1,0,0, -0.1,0.8,0,0, -0.4,0.1,0,0,
+        -0.2,-1,-0.1,0, -1.3,0.1,0,0, -0.7,0.2,-0.1,-0.1
+      ] };
+
+      function decimalYear(ms) {
+        var year = new Date(ms).getUTCFullYear();
+        var start = Date.UTC(year, 0, 1);
+        return year + (ms - start) / (Date.UTC(year + 1, 0, 1) - start);
+      }
+
+      function declination(latDeg, lonDeg, altitude, ms) {
+        var years = decimalYear(ms) - wmm.epoch;
+        var h = typeof altitude === 'number' && isFinite(altitude) ? altitude : 0;
+        // east and north have no meaning exactly at a pole, so stay just short of it
+        var phi = Math.max(-89.9999, Math.min(89.9999, latDeg)) * Math.PI / 180;
+        var lam = lonDeg * Math.PI / 180;
+
+        // position on the ellipsoid -> distance and latitude as seen from the Earth's center
+        var rc = WGS84_A / Math.sqrt(1 - WGS84_E2 * Math.sin(phi) * Math.sin(phi));
+        var p = (rc + h) * Math.cos(phi);
+        var z = (rc * (1 - WGS84_E2) + h) * Math.sin(phi);
+        var r = Math.sqrt(p * p + z * z);
+        var s = z / r, c = p / r;
+
+        // sum the field using Schmidt semi-normalized Legendre functions P and their slopes dP
+        // (with respect to the angle from the pole)
+        var P = [[1]], dP = [[0]];
+        var north = 0, east = 0, down = 0, i = 0;
+        for (var n = 1; n <= WMM_DEGREE; n++) {
+          P[n] = [];
+          dP[n] = [];
+          var scale = Math.pow(WMM_RADIUS / r, n + 2);
+          for (var m = 0; m <= n; m++, i += 4) {
+            if (m === n) {
+              var k = n === 1 ? 1 : Math.sqrt((2 * n - 1) / (2 * n));
+              P[n][m] = k * c * P[n - 1][m - 1];
+              dP[n][m] = k * (c * dP[n - 1][m - 1] + s * P[n - 1][m - 1]);
+            } else {
+              var k1 = 2 * n - 1;
+              var k2 = Math.sqrt((n - 1) * (n - 1) - m * m);   // 0 when m = n - 1, where P[n - 2][m] does not exist
+              var k3 = Math.sqrt(n * n - m * m);
+              P[n][m] = (k1 * s * P[n - 1][m] - (k2 ? k2 * P[n - 2][m] : 0)) / k3;
+              dP[n][m] = (k1 * (s * dP[n - 1][m] - c * P[n - 1][m]) - (k2 ? k2 * dP[n - 2][m] : 0)) / k3;
+            }
+            var gn = wmm.coefs[i] + years * wmm.coefs[i + 2];
+            var hn = wmm.coefs[i + 1] + years * wmm.coefs[i + 3];
+            var cos = Math.cos(m * lam), sin = Math.sin(m * lam);
+            north += scale * (gn * cos + hn * sin) * dP[n][m];
+            east += scale * m * (gn * sin - hn * cos) * P[n][m] / c;
+            down -= scale * (n + 1) * (gn * cos + hn * sin) * P[n][m];
+          }
+        }
+
+        // tilt from the Earth-centered horizontal to the local (ellipsoid) horizontal
+        var tilt = Math.atan2(z, p) - phi;
+        north = north * Math.cos(tilt) - down * Math.sin(tilt);
+        return Math.atan2(east, north) * 180 / Math.PI;
+      }
+
       // Error in the same angular unit as the coordinate format (seconds, minutes or degrees),
       // moving to a larger unit when the number would reach 60.
       var ANGLE_STEPS = {
@@ -757,12 +866,17 @@
         return (metersPerSecond * u.factor).toFixed(1) + ' ' + u.label;
       }
 
-      function headingDegrees(deg) {
+      function courseDegrees(deg) {
         return (Math.round(deg) % 360) + '°';
       }
 
-      function headingCompass(deg) {
+      function coursePoint(deg) {
         return COMPASS[Math.round(deg / 22.5) % 16];
+      }
+
+      function formatDeclination(deg) {
+        var tenths = Math.abs(deg).toFixed(1);
+        return tenths + '°' + (tenths === '0.0' ? '' : deg < 0 ? ' W' : ' E');
       }
 
       function formatTime(ms) {
@@ -844,16 +958,21 @@
         setValue('speed', hasSpeed ? formatSpeed(fix.speed) : '—', hasSpeed);
         $('speedSub').textContent = hasSpeed ? '' : 'Not reported by this device';
 
-        var hasHeading = typeof fix.heading === 'number' && isFinite(fix.heading) && fix.heading >= 0;
-        if (hasHeading) {
-          var asCompass = prefs.heading === 'compass';
-          setValue('heading', asCompass ? headingCompass(fix.heading) : headingDegrees(fix.heading), true);
-          $('headingSub').textContent = (asCompass ? headingDegrees(fix.heading) : headingCompass(fix.heading)) + ' · from true north';
+        // The browser calls this "heading", but it is the direction of travel over the ground, from true north
+        var hasCourse = typeof fix.heading === 'number' && isFinite(fix.heading) && fix.heading >= 0;
+        var magnetic = prefs.north === 'magnetic';
+        var decl = declination(fix.latitude, fix.longitude, fix.altitude, fix.timestamp);
+        if (hasCourse) {
+          var course = magnetic ? (fix.heading - decl + 360) % 360 : fix.heading;   // east declination is positive
+          setValue('course', courseDegrees(course), true);
+          $('courseSub').textContent = coursePoint(course) + ' · from ' + prefs.north + ' north';
         } else {
-          setValue('heading', '—', false);
-          $('headingSub').textContent = 'Only reported while moving';
+          setValue('course', '—', false);
+          $('courseSub').textContent = 'Only reported while moving · ' + prefs.north + ' north';
         }
+        $('declination').textContent = 'Declination ' + formatDeclination(decl);
 
+        renderModelNote();
         setWithError('time', formatTime(fix.timestamp), zoneName(fix.timestamp));   // zone in the smaller font
         renderAge();
       }
@@ -1138,6 +1257,116 @@
           });
       }
 
+      // ---------- magnetic model: validity and updates ----------
+      // NOAA's coefficients page links to a zip holding the current release as WMM.COF: a header line
+      // (epoch, name, issue date), then one line per n, m with g, h and their yearly changes. NOAA
+      // allows browser requests from any site. A newer release is kept in this browser's storage.
+      var WMM_PAGE = 'https://www.ncei.noaa.gov/products/world-magnetic-model/wmm-coefficients';
+      var WMM_STORE = 'gpsMagneticModel';
+
+      // text of a .COF file -> model; throws if anything about it looks wrong
+      function parseModel(text) {
+        var bad = new Error('NOAA\u2019s coefficient file was not in the expected form.');
+        var lines = String(text).trim().split(/\r?\n/);
+        var head = lines[0].trim().split(/\s+/);
+        var date = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(head[2] || '');
+        var epoch = Number(head[0]);
+        if (!/^WMM-?\d{4}\w*$/.test(head[1] || '') || !date || !(epoch >= 2025 && epoch < 2100)) throw bad;
+        var coefs = [], row = 1;
+        for (var n = 1; n <= WMM_DEGREE; n++) {
+          for (var m = 0; m <= n; m++, row++) {
+            var v = (lines[row] || '').trim().split(/\s+/).map(Number);
+            if (v.length !== 6 || !v.every(isFinite) || v[0] !== n || v[1] !== m) throw bad;
+            coefs.push(v[2], v[3], v[4], v[5]);
+          }
+        }
+        if (!/^9{10,}/.test((lines[row] || '').trim())) throw bad;       // end marker
+        if (!(coefs[0] < -20000 && coefs[0] > -40000)) throw bad;   // the main dipole term, about -29,000 nT
+        return { name: head[1].replace('-', ''), epoch: epoch, issued: Date.UTC(+date[3], date[1] - 1, +date[2]), coefs: coefs };
+      }
+
+      function isNewer(a, b) {
+        return a.epoch > b.epoch || (a.epoch === b.epoch && a.issued > b.issued);
+      }
+
+      // pull one file out of a zip archive, using the directory at its end
+      function unzipText(buffer, namePattern) {
+        var v = new DataView(buffer), end = buffer.byteLength - 22;
+        while (end >= 0 && v.getUint32(end, true) !== 0x06054b50) end--;
+        if (end < 0) throw new Error('NOAA\u2019s download was not a zip file.');
+        var at = v.getUint32(end + 16, true);
+        for (var i = v.getUint16(end + 10, true); i > 0; i--) {
+          var nameLen = v.getUint16(at + 28, true);
+          var name = new TextDecoder().decode(new Uint8Array(buffer, at + 46, nameLen));
+          if (namePattern.test(name)) {
+            var local = v.getUint32(at + 42, true);
+            var start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
+            var body = new Blob([new Uint8Array(buffer, start, v.getUint32(at + 20, true))]);
+            var packed = v.getUint16(at + 10, true) !== 0;   // 0 = stored as is, 8 = deflated
+            return new Response(packed ? body.stream().pipeThrough(new DecompressionStream('deflate-raw')) : body).text();
+          }
+          at += 46 + nameLen + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
+        }
+        throw new Error('NOAA\u2019s download did not contain the coefficient file.');
+      }
+
+      function fetchFromNoaa(url) {
+        return fetch(url, { signal: AbortSignal.timeout(20000), cache: 'no-cache' }).then(function (resp) {
+          if (!resp.ok) throw new Error('NOAA answered ' + resp.status + '.');
+          return resp;
+        });
+      }
+
+      function renderModelNote() {
+        var now = decimalYear(Date.now());
+        var state = now >= wmm.epoch + WMM_YEARS ? 'EXPIRED: was valid' : now < wmm.epoch ? 'not yet in force: valid' : 'valid';
+        $('wmmNote').textContent = 'Declination uses the World Magnetic Model ' + wmm.name + ', ' + state +
+          ' from the start of ' + wmm.epoch + ' to the end of ' + (wmm.epoch + WMM_YEARS - 1) + '.';
+      }
+
+      function updateModel() {
+        $('wmmUpdate').disabled = true;
+        $('wmmStatus').textContent = 'Checking NOAA…';
+        fetchFromNoaa(WMM_PAGE)
+          .then(function (resp) { return resp.text(); })
+          .then(function (html) {
+            var link = /href="([^"]*\/WMM\d{4}[^"\/]*COF\.zip)"/i.exec(html);
+            var url = link && new URL(link[1], WMM_PAGE);
+            if (!url || url.origin !== new URL(WMM_PAGE).origin) throw new Error('Could not find the coefficient file on NOAA\u2019s page.');
+            return fetchFromNoaa(url.href);
+          })
+          .then(function (resp) { return resp.arrayBuffer(); })
+          .then(function (buffer) { return unzipText(buffer, /(^|\/)WMM\.COF$/i); })
+          .then(function (text) {
+            var latest = parseModel(text);
+            if (!isNewer(latest, wmm)) return 'Already up to date.';
+            wmm = latest;
+            renderModelNote();
+            render();
+            try { localStorage.setItem(WMM_STORE, text); } catch (e) { return 'Updated until this page is closed.'; }
+            return 'Updated.';
+          })
+          .catch(function (e) {
+            var why = e && e.name === 'TimeoutError' ? 'NOAA did not answer.'
+              : e && /NOAA/.test(e.message) ? e.message : 'Could not get the file from NOAA.';
+            return why + ' Still using ' + wmm.name + '.';
+          })
+          .then(function (result) {
+            $('wmmStatus').textContent = result;
+            $('wmmUpdate').disabled = false;
+          });
+      }
+
+      try {
+        var storedModel = localStorage.getItem(WMM_STORE);
+        if (storedModel) {
+          storedModel = parseModel(storedModel);
+          if (isNewer(storedModel, wmm)) wmm = storedModel;
+        }
+      } catch (e) { /* unreadable: use the built-in model */ }
+      renderModelNote();
+      $('wmmUpdate').addEventListener('click', updateModel);
+
       // ---------- auto refresh ----------
       var timer = null;
 
@@ -1207,7 +1436,7 @@
       });
 
       // ---------- clicking values switches format ----------
-      var GROUPS = { coord: COORD_MODES, unit: UNIT_MODES, time: TIME_MODES, speed: SPEED_MODES, heading: HEADING_MODES };
+      var GROUPS = { coord: COORD_MODES, unit: UNIT_MODES, time: TIME_MODES, speed: SPEED_MODES, north: NORTH_MODES };
 
       document.addEventListener('click', function (e) {
         var el = e.target.closest ? e.target.closest('.value') : null;
