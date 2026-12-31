@@ -2843,6 +2843,7 @@
     // plus, for the standings, teams ordered by record with ties broken by the same NFL tiebreakers:
     //   standings: { conf: { AFC: [ids], NFC: [ids] }, div: { "AFC West": [ids], ... } }
     //   (conference lists use the wild-card tiebreakers, division lists the division tiebreakers)
+    //   and standings.confNotes / standings.divNotes: { id: note }, the tiebreaker behind each team's place in those lists
     // Steps follow the NFL rules (nfl.com/standings/tie-breaking-procedures). Net touchdowns (a late step) isn't
     // in the data, so it's skipped; a tie that reaches the coin toss is broken alphabetically and labeled so.
     function computePlayoffPicture(teams, games) {
@@ -2977,7 +2978,7 @@
         return out;
       }
 
-      const picture = { standings: { conf: {}, div: {} } };
+      const picture = { standings: { conf: {}, div: {}, confNotes: {}, divNotes: {} } };
       ["AFC", "NFC"].forEach(conf => {
         const confTeams = teams.filter(t => t.conference === conf);
         const divisions = [...new Set(confTeams.map(t => t.division))];
@@ -2989,7 +2990,7 @@
             tied => pickBest(tied, DIVISION_STEPS));
           divOrder[div] = order.map(o => o.id);
           picture.standings.div[`${conf} ${div}`] = divOrder[div];
-          order.forEach(o => { divNotes[o.id] = o.note; divSteps[o.id] = o.step; });
+          order.forEach(o => { divNotes[o.id] = picture.standings.divNotes[o.id] = o.note; divSteps[o.id] = o.step; });
         });
         const divRank = id => divOrder[byId[id].division].indexOf(id);
 
@@ -3014,7 +3015,9 @@
           .map((o, i) => ({ team: byId[o.id], seed: i + 5, divWinner: false, note: o.note }));
         picture[conf] = [...seeds, ...rest];
         // Whole conference by record (division winners not lifted to the top), ties broken as for wild cards
-        picture.standings.conf[conf] = orderTeams(confTeams.map(t => t.id), pickWildCard).map(o => o.id);
+        const confOrder = orderTeams(confTeams.map(t => t.id), pickWildCard);
+        picture.standings.conf[conf] = confOrder.map(o => o.id);
+        confOrder.forEach(o => { picture.standings.confNotes[o.id] = o.note; });
       });
       return picture;
     }
@@ -3275,6 +3278,8 @@
       list.className = "divide-y divide-slate-200/80 text-xs";
 
       const leader = teamsList[0] || null;
+      // Which tiebreaker placed each team: the division's in single-division cards, else the conference's
+      const notes = (showRank ? tiebreakOrder?.confNotes : tiebreakOrder?.divNotes) || {};
 
       teamsList.forEach((team, index) => {
         const row = document.createElement("div");
@@ -3310,6 +3315,7 @@
           <span class="text-left font-mono text-slate-600">${team.confRec || '-'}</span>
           <span class="text-right font-mono text-slate-500">${formatPct(teamStrengths[team.id]?.sov)}</span>
           <span class="text-right font-mono text-slate-500">${formatPct(teamStrengths[team.id]?.sos)}</span>
+          ${notes[team.id] ? `<div class="text-[10px] text-slate-400 italic leading-snug" style="grid-column: 1 / -1; padding-left: ${showRank ? "3.5rem" : "2rem"}">${notes[team.id]}</div>` : ""}
         `;
         list.appendChild(row);
       });
