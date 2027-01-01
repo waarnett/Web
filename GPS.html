@@ -954,21 +954,23 @@
         $('altSub').textContent = hasAlt ? (hasVacc ? '' : 'Error not reported') : 'Not reported by this device';
 
         // browsers report "no value" as null, NaN or a negative number depending on the device
-        var hasSpeed = typeof fix.speed === 'number' && isFinite(fix.speed) && fix.speed >= 0;
-        setValue('speed', hasSpeed ? formatSpeed(fix.speed) : '—', hasSpeed);
-        $('speedSub').textContent = hasSpeed ? '' : 'Not reported by this device';
+        var motion = currentMotion();
+        var hasSpeed = motion.speed !== null;
+        setValue('speed', hasSpeed ? formatSpeed(motion.speed) : '—', hasSpeed);
+        $('speedSub').textContent = !hasSpeed ? 'Needs several readings while moving'
+          : motion.speedEstimated ? 'Estimated from positions' : '';
 
         // The browser calls this "heading", but it is the direction of travel over the ground, from true north
-        var hasCourse = typeof fix.heading === 'number' && isFinite(fix.heading) && fix.heading >= 0;
+        var hasCourse = motion.course !== null;
         var magnetic = prefs.north === 'magnetic';
         var decl = declination(fix.latitude, fix.longitude, fix.altitude, fix.timestamp);
         if (hasCourse) {
-          var course = magnetic ? (fix.heading - decl + 360) % 360 : fix.heading;   // east declination is positive
+          var course = magnetic ? (motion.course - decl + 360) % 360 : motion.course;   // east declination is positive
           setValue('course', courseDegrees(course), true);
-          $('courseSub').textContent = coursePoint(course) + ' · from ' + prefs.north + ' north';
+          $('courseSub').textContent = coursePoint(course) + ' · from ' + prefs.north + ' north' + (motion.courseEstimated ? ' · estimated' : '');
         } else {
           setValue('course', '—', false);
-          $('courseSub').textContent = 'Only reported while moving · ' + prefs.north + ' north';
+          $('courseSub').textContent = 'Only known while moving · ' + prefs.north + ' north';
         }
         $('declination').textContent = 'Declination ' + formatDeclination(decl);
 
@@ -1003,10 +1005,11 @@
 
       // ---------- reading the position ----------
       // Two ways of reading:
-      //  * tracking: for TRACK_SECS after the page opens or comes back into view, the browser streams
-      //    readings continuously. Keeping the satellite receiver running lets it settle on a better
-      //    position than a single reading taken from a cold start.
-      //  * single reading: every Refresh press or auto refresh after that.
+      //  * tracking: for TRACK_SECS after the page opens, comes back into view or Refresh is pressed,
+      //    and for as long as the device keeps moving after that, the browser streams readings
+      //    continuously. Keeping the satellite receiver running lets it settle on a better position
+      //    than a single reading taken from a cold start.
+      //  * single reading: every auto refresh after that.
       var TRACK_SECS = 20;
       // enableHighAccuracy is the only precision setting the browser location interface offers;
       // true asks for the best available source (normally the satellite receiver) rather than
@@ -1096,6 +1099,7 @@
       function onTrackFix(pos) {
         trackGotFix = true;
         showFix(pos);
+        if (currentMotion().speed >= MOTION_MIN_SPEED) trackEnd = Date.now() + TRACK_SECS * 1000;   // still moving
         trackStatus();
       }
 
@@ -1124,6 +1128,46 @@
         return now;   // wrong some other way: use the moment the reading arrived
       }
 
+      // ---------- speed and course ----------
+      // Devices often leave out speed and direction of travel, mostly at walking pace or when the
+      // position does not come from satellites. They are then estimated from the latest earlier reading
+      // that is far enough away for the move to stand out from the position error.
+      var MOTION_WINDOW = 60 * 1000;   // how far back to look, milliseconds
+      var MOTION_MIN_MOVE = 8;         // meters
+      var MOTION_MIN_SPEED = 0.5;      // meters/second; slower than this counts as standing still
+      var trail = [];                  // recent readings, oldest first
+
+      function validMotion(v) {
+        return typeof v === 'number' && isFinite(v) && v >= 0;
+      }
+
+      function estimateMotion() {
+        for (var i = trail.length - 2; i >= 0; i--) {
+          var from = trail[i];
+          var secs = (fix.timestamp - from.timestamp) / 1000;
+          var dist = distanceMeters(from, fix);
+          if (secs < 1 || dist < Math.max(MOTION_MIN_MOVE, from.accuracy || 0, fix.accuracy || 0)) continue;
+          if (dist / secs < MOTION_MIN_SPEED) return null;
+          var dLon = ((fix.longitude - from.longitude + 540) % 360) - 180;   // safe across the 180° line
+          var east = dLon * metersPerDegree(fix.latitude, false);
+          var north = (fix.latitude - from.latitude) * metersPerDegree(fix.latitude, true);
+          return { speed: dist / secs, course: (Math.atan2(east, north) * 180 / Math.PI + 360) % 360 };
+        }
+        return null;
+      }
+
+      // what the device reports, with estimates filling the gaps; null where neither is known
+      function currentMotion() {
+        var hasSpeed = validMotion(fix.speed), hasCourse = validMotion(fix.heading);
+        var est = hasSpeed && (hasCourse || fix.speed < MOTION_MIN_SPEED) ? null : estimateMotion();
+        return {
+          speed: hasSpeed ? fix.speed : est ? est.speed : null,
+          speedEstimated: !hasSpeed && !!est,
+          course: hasCourse ? fix.heading : est ? est.course : null,
+          courseEstimated: !hasCourse && !!est
+        };
+      }
+
       function showFix(pos) {
         fix = {
           latitude: pos.coords.latitude,
@@ -1135,6 +1179,10 @@
           heading: pos.coords.heading,
           timestamp: readingTime(pos.timestamp)
         };
+        trail = trail.filter(function (f) {
+          return f.timestamp < fix.timestamp && fix.timestamp - f.timestamp <= MOTION_WINDOW;
+        });
+        trail.push(fix);
         showMessage('');
         render();
         flash();
@@ -1186,7 +1234,8 @@
       // distance between two nearby positions, in meters (flat-Earth approximation, fine over a few km)
       function distanceMeters(a, b) {
         var dy = (a.latitude - b.latitude) * metersPerDegree(a.latitude, true);
-        var dx = (a.longitude - b.longitude) * metersPerDegree(a.latitude, false);
+        var dLon = ((a.longitude - b.longitude + 540) % 360) - 180;   // safe across the 180° line
+        var dx = dLon * metersPerDegree(a.latitude, false);
         return Math.sqrt(dx * dx + dy * dy);
       }
 
@@ -1485,7 +1534,7 @@
       }
 
       // ---------- start ----------
-      $('refresh').addEventListener('click', refresh);
+      $('refresh').addEventListener('click', startTracking);
       setInterval(renderAge, 1000);
       // Track continuously on opening and on every return to the page (the receiver has likely
       // gone idle while the page was in the background). Stop if the page is hidden mid-way.
