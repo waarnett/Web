@@ -1010,7 +1010,11 @@
       //    continuously. Keeping the satellite receiver running lets it settle on a better position
       //    than a single reading taken from a cold start.
       //  * single reading: every auto refresh after that.
+      // A receiver starting cold can need a minute or more, and stopping the stream lets it go idle
+      // again, so tracking does not end on a missing or rough position until TRACK_MAX_SECS.
       var TRACK_SECS = 20;
+      var TRACK_MAX_SECS = 120;
+      var SETTLED_ACCURACY = 20;   // meters; Wi-Fi and cell-tower positions are usually rougher than this
       // enableHighAccuracy is the only precision setting the browser location interface offers;
       // true asks for the best available source (normally the satellite receiver) rather than
       // a quicker, coarser Wi-Fi or cell-tower estimate.
@@ -1023,6 +1027,8 @@
       var tracking = false;   // continuous readings are in progress
       var watchId = null;
       var trackEnd = 0;
+      var trackLimit = 0;     // when to give up waiting for a precise position
+      var trackSettled = false;   // the latest reading is precise
       var trackTimer = null;
       var trackGotFix = false;
 
@@ -1061,6 +1067,10 @@
       }
 
       function trackStatus() {
+        if (!trackSettled) {
+          setStatus('busy', trackGotFix ? 'Improving · ±' + formatLength(fix.accuracy) : 'Locating…');
+          return;
+        }
         var left = Math.max(0, Math.ceil((trackEnd - Date.now()) / 1000));
         setStatus('busy', 'Tracking · ' + left + ' s');
       }
@@ -1069,14 +1079,16 @@
         if (tracking || !canLocate()) return;
         tracking = true;
         trackGotFix = false;
+        trackSettled = false;
         trackEnd = Date.now() + TRACK_SECS * 1000;
+        trackLimit = Date.now() + TRACK_MAX_SECS * 1000;
         setBusyButton(true);
         $('refresh').classList.add('tracking');
         trackStatus();
         watchId = navigator.geolocation.watchPosition(onTrackFix, onTrackError,
           { enableHighAccuracy: true, maximumAge: 0 });   // no per-reading time limit while tracking
         trackTimer = setInterval(function () {
-          if (Date.now() >= trackEnd) stopTracking(true);
+          if (Date.now() >= trackEnd && (trackSettled || Date.now() >= trackLimit)) stopTracking(true);
           else trackStatus();
         }, 250);
       }
@@ -1099,7 +1111,12 @@
       function onTrackFix(pos) {
         trackGotFix = true;
         showFix(pos);
-        if (currentMotion().speed >= MOTION_MIN_SPEED) trackEnd = Date.now() + TRACK_SECS * 1000;   // still moving
+        var wasSettled = trackSettled;
+        trackSettled = fix.accuracy <= SETTLED_ACCURACY;
+        // run on for the full period once the position turns precise, and while still moving
+        if ((trackSettled && !wasSettled && Date.now() < trackLimit) || currentMotion().speed >= MOTION_MIN_SPEED) {
+          trackEnd = Date.now() + TRACK_SECS * 1000;
+        }
         trackStatus();
       }
 
