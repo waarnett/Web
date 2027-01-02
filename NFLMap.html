@@ -3158,15 +3158,13 @@
         });
         section.appendChild(grid);
 
-        // Check against ESPN's own seeding (from the standings feed)
+        // Check against ESPN's own seeding (from the standings feed); mentioned only when it differs
         const differs = entries.slice(0, 7).filter(e => e.team.espnSeed && e.team.espnSeed !== e.seed);
-        const haveEspn = entries.some(e => e.team.espnSeed);
         const status = !complete
           ? "Tiebreakers use the team schedules downloaded so far; some results are still missing."
-          : !haveEspn ? ""
           : differs.length
             ? `ESPN's seeding differs: ${differs.map(e => `${e.team.shortName} #${e.team.espnSeed}`).join(", ")}.`
-            : "Seeds match ESPN's playoff seeding.";
+            : "";
         if (status) {
           section.insertAdjacentHTML("beforeend",
             `<p class="text-[11px] text-slate-500 px-4 pb-3 -mt-1">${status}</p>`);
