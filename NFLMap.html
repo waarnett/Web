@@ -1064,6 +1064,13 @@
       return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     }
 
+    // True when the league hasn't set a game's kickoff yet (e.g. week 18). ESPN still sends a date for such games,
+    // but it is a midnight Eastern placeholder, and it marks it with timeValid: false.
+    function isKickoffTBD(ev) {
+      const comp = ev.competitions?.[0];
+      return comp?.status?.type?.state === "pre" && (comp.timeValid ?? ev.timeValid) === false;
+    }
+
     // Favorite team id (or null), remembered in this browser across reloads and visits
     const FAVORITE_TEAM_KEY = "nfl_map_favorite_team";
     let favoriteTeamId = null;
@@ -1366,7 +1373,7 @@
         status,
         period,
         clockStr: shortDetail,
-        startISO: ev.date,
+        startISO: isKickoffTBD(ev) ? null : ev.date,  // null: not set yet, shown as TBD
         isIntl: intl,
         venueCity: comp.venue?.address?.city || null,  // fallback label for international games missing from INTERNATIONAL_MATCHUPS
         spread: parseSpread(comp.odds?.[0]?.details),  // { team, line } for the favorite; null once a game is final (ESPN drops odds)
@@ -1640,8 +1647,9 @@
         }
 
         const isUpcoming = status === "UPCOMING";
-        const dateHeader = formatScheduleTileDate(ev.date, isUpcoming);
-        const localTime = formatLocalKickoffTime(ev.date);
+        const kickoffTBD = isUpcoming && isKickoffTBD(ev);
+        const dateHeader = kickoffTBD ? "" : formatScheduleTileDate(ev.date, isUpcoming);
+        const localTime = kickoffTBD ? "TBD" : formatLocalKickoffTime(ev.date);
 
         byWeek[wk] = {
           week: wk,
@@ -1956,7 +1964,7 @@
         } else {
           const dateTxt = g.startISO ? formatScheduleTileDate(g.startISO, true) : "";
           const timeTxt = g.startISO ? formatLocalKickoffTime(g.startISO) : "";
-          headerRight = `<span class="text-[10px] font-semibold text-slate-500">${dateTxt}${timeTxt ? ` • ${timeTxt}` : ""}</span>`;
+          headerRight = `<span class="text-[10px] font-semibold text-slate-500">${dateTxt ? `${dateTxt} • ${timeTxt}` : "TBD"}</span>`;
         }
 
         // Games involving the favorite team get a red border (crunch-time games keep their thicker width)
